@@ -14,7 +14,7 @@ camera/
   build.ps1 / build.sh      one-command build (Docker toolchain)
   Makefile                  used inside the container
   docker/Dockerfile         Debian bookworm + gcc-arm-linux-gnueabi + host gcc + curl
-  src/                      C sources (libc + pthreads only)
+  src/                      C sources (libc + pthreads; exif_gps.c dlopens the camera's libexif.so.12)
     main.c                  subcommands (serve, detect, ledtest, thumb, net helpers)
     http.c api.c            HTTP/1.1 subset, routing, info, log
     files.c thumb.c         paths, list, download/Range, delete, EXIF/TIFF thumbnails
@@ -34,6 +34,12 @@ camera/
 ```
 
 ## Build
+
+Host build dependencies (dev only, for the sim smoke test):
+
+- `libexif-dev` (headers/`-lexif` not linked, but the host `libexif.so.12` runtime it pulls in is
+  what `exif_gps.c` dlopens in the sim build; on the camera the stock rootfs provides the same
+  `libexif.so.12`, SONAME 12, 0.6.21 era).
 
 Docker Desktop must be running. From the repository root:
 

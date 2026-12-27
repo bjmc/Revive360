@@ -22,7 +22,7 @@ CFLAGS_COMMON := -std=gnu99 -Os -Wall -Wextra -Wno-unused-parameter -Wno-format-
 # ARMv5TE+ with the soft-float calling convention, which runs on the armv7l
 # SoC and is self-contained when linked statically.
 CFLAGS_ARM  := $(CFLAGS_COMMON) -static -ffunction-sections -fdata-sections
-LDFLAGS_ARM := -static -Wl,--gc-sections -pthread
+LDFLAGS_ARM := -static -Wl,--gc-sections -pthread -ldl
 CFLAGS_HOST := $(CFLAGS_COMMON) -g -O1
 
 OUT := out
@@ -38,7 +38,7 @@ $(OUT)/g360rd: $(SRCS) $(HDRS)
 
 $(OUT)/g360rd-host: $(SRCS) $(HDRS)
 	@mkdir -p $(OUT)
-	$(CC_HOST) $(CFLAGS_HOST) -o $@ $(SRCS) -pthread
+	$(CC_HOST) $(CFLAGS_HOST) -o $@ $(SRCS) -pthread -ldl
 
 # SD tree: trigger files at the root, everything else under g360r/.
 sd: $(OUT)/g360rd

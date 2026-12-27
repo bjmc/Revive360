@@ -2,365 +2,380 @@
  * Write GPS EXIF tags into a JPEG on the card, so the position and heading
  * travel with the file when the user reads the microSD directly.
  *
- * We parse the single APP1 "Exif" segment as TIFF (both byte orders),
- * append a fresh value area to its payload with the new GPS IFD (and, when
- * the camera wrote none, an Exif-style GPS pointer in IFD0), and leave
- * everything else (Exif IFD, MakerNote, IFD1 thumbnail, image data) byte for
- * byte where it was. The file is rewritten in place by copying it to a
- * temporary sibling and renaming over the original.
+ * The TIFF/IFD work is done by the camera's own libexif.so.12 (present in the
+ * stock rootfs on both Gear 360 models; the firmware is frozen). It is opened
+ * at run time with dlopen so g360rd stays a static binary and the same code
+ * runs in the host sim build against the host's libexif.so.12.
+ *
+ * libexif has no whole-JPEG save, so the JPEG marker scan and APP1 splice
+ * stay here. The file is rewritten by copying it to a temporary sibling and
+ * renaming over the original.
  */
 #include "server.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <time.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
-#define TIFF_SHORT 3
-#define TIFF_LONG  4
-#define TIFF_RATIONAL 5
-#define TIFF_ASCII 2
-#define TIFF_BYTE  1
+/* ------------------------------------------------------- libexif (dlopen) */
 
-#define TAG_EXIF_IFD 0x8769
-#define TAG_GPS_IFD  0x8825
+/* The public ABI of libexif 0.6.x (the camera ships 0.6.21-era; host has
+ * 0.6.25). Only what we use; the struct layouts are part of the stable public
+ * header. */
+typedef uint16_t ExifShort;
+typedef uint32_t ExifLong;
+typedef struct { ExifLong numerator; ExifLong denominator; } ExifRational;
 
-typedef struct {
-    unsigned char *p;
-    size_t len, cap;
-    int le;
-} tbuf_t;
+enum { EXIF_IFD_0 = 0, EXIF_IFD_1, EXIF_IFD_EXIF, EXIF_IFD_GPS, EXIF_IFD_INTEROPERABILITY, EXIF_IFD_COUNT };
+enum { EXIF_BYTE_ORDER_MOTOROLA = 0, EXIF_BYTE_ORDER_INTEL = 1 };
+enum { EXIF_DATA_OPTION_DONT_CHANGE_MAKER_NOTE = 1 << 2 };
 
-static void put16(tbuf_t *b, unsigned v)
+typedef struct _ExifData ExifData;
+typedef struct _ExifContent ExifContent;
+typedef struct _ExifEntry ExifEntry;
+typedef struct _ExifDataPrivate ExifDataPrivate;
+typedef struct _ExifContentPrivate ExifContentPrivate;
+typedef struct _ExifEntryPrivate ExifEntryPrivate;
+
+struct _ExifEntry {
+    int tag;
+    int format;
+    unsigned long components;
+    unsigned char *data;
+    unsigned int size;
+    ExifContent *parent;
+    ExifEntryPrivate *priv;
+};
+
+struct _ExifContent {
+    ExifEntry **entries;
+    unsigned int count;
+    ExifData *parent;
+    ExifContentPrivate *priv;
+};
+
+struct _ExifData {
+    ExifContent *ifd[EXIF_IFD_COUNT];
+    unsigned char *data;
+    unsigned int size;
+    ExifDataPrivate *priv;
+};
+
+enum {
+    GPS_VERSION_ID = 0x0000,
+    GPS_LATITUDE_REF = 0x0001,
+    GPS_LATITUDE = 0x0002,
+    GPS_LONGITUDE_REF = 0x0003,
+    GPS_LONGITUDE = 0x0004,
+    GPS_ALTITUDE_REF = 0x0005,
+    GPS_ALTITUDE = 0x0006,
+    GPS_TIME_STAMP = 0x0007,
+    GPS_IMG_DIRECTION_REF = 0x0010,
+    GPS_IMG_DIRECTION = 0x0011,
+    GPS_MAP_DATUM = 0x0012,
+    GPS_DATE_STAMP = 0x001d,
+};
+
+static struct {
+    int tried;
+    void *h;
+    ExifData *(*data_new_from_data)(const unsigned char *, unsigned int);
+    void (*data_save_data)(ExifData *, unsigned char **, unsigned int *);
+    void (*data_free)(ExifData *);
+    void (*data_set_option)(ExifData *, int);
+    int (*data_get_byte_order)(ExifData *);
+    ExifEntry *(*content_get_entry)(ExifContent *, int);
+    void (*content_add_entry)(ExifContent *, ExifEntry *);
+    ExifEntry *(*entry_new)(void);
+    void (*entry_initialize)(ExifEntry *, int);
+    void (*set_rational)(unsigned char *, int, ExifRational);
+} ex;
+
+#define LOAD(sym, field) do { ex.field = dlsym(ex.h, sym); if (!ex.field) goto fail; } while (0)
+
+static int exif_load(void)
 {
-    unsigned char x[2];
-    if (b->le) { x[0] = (unsigned char)v; x[1] = (unsigned char)(v >> 8); }
-    else       { x[0] = (unsigned char)(v >> 8); x[1] = (unsigned char)v; }
-    if (b->len + 2 <= b->cap) memcpy(b->p + b->len, x, 2);
-    b->len += 2;
+    if (ex.tried)
+        return ex.h ? 0 : -1;
+    ex.tried = 1;
+    ex.h = dlopen("libexif.so.12", RTLD_NOW | RTLD_LOCAL);
+    if (!ex.h)
+        return -1;
+    LOAD("exif_data_new_from_data", data_new_from_data);
+    LOAD("exif_data_save_data", data_save_data);
+    LOAD("exif_data_free", data_free);
+    LOAD("exif_data_set_option", data_set_option);
+    LOAD("exif_data_get_byte_order", data_get_byte_order);
+    LOAD("exif_content_get_entry", content_get_entry);
+    LOAD("exif_content_add_entry", content_add_entry);
+    LOAD("exif_entry_new", entry_new);
+    LOAD("exif_entry_initialize", entry_initialize);
+    LOAD("exif_set_rational", set_rational);
+    return 0;
+fail:
+    dlclose(ex.h);
+    ex.h = NULL;
+    return -1;
 }
 
-static void put32(tbuf_t *b, uint32_t v)
+/* --------------------------------------------------------------- GPS IFD */
+
+/* Format and element count of the GPS tags we write (EXIF 2.2 GPS IFD). */
+static int gps_tag_layout(int tag, int *format, unsigned long *components, unsigned *size)
 {
-    unsigned char x[4];
-    if (b->le) { x[0] = (unsigned char)v; x[1] = (unsigned char)(v >> 8); x[2] = (unsigned char)(v >> 16); x[3] = (unsigned char)(v >> 24); }
-    else       { x[0] = (unsigned char)(v >> 24); x[1] = (unsigned char)(v >> 16); x[2] = (unsigned char)(v >> 8); x[3] = (unsigned char)v; }
-    if (b->len + 4 <= b->cap) memcpy(b->p + b->len, x, 4);
-    b->len += 4;
+    switch (tag) {
+    case GPS_VERSION_ID:         *format = 1; *components = 4; *size = 4; return 0;      /* BYTE */
+    case GPS_LATITUDE_REF:
+    case GPS_LONGITUDE_REF:      *format = 2; *components = 2; *size = 2; return 0;      /* ASCII */
+    case GPS_LATITUDE:
+    case GPS_LONGITUDE:
+    case GPS_TIME_STAMP:         *format = 5; *components = 3; *size = 24; return 0;     /* RATIONAL */
+    case GPS_ALTITUDE_REF:       *format = 1; *components = 1; *size = 1; return 0;      /* BYTE */
+    case GPS_ALTITUDE:
+    case GPS_IMG_DIRECTION:      *format = 5; *components = 1; *size = 8; return 0;      /* RATIONAL */
+    case GPS_IMG_DIRECTION_REF:  *format = 2; *components = 2; *size = 2; return 0;      /* ASCII */
+    case GPS_MAP_DATUM:          *format = 2; *components = 8; *size = 8; return 0;      /* ASCII */
+    case GPS_DATE_STAMP:         *format = 2; *components = 11; *size = 11; return 0;    /* ASCII */
+    default: return -1;
+    }
 }
 
-static void put_bytes(tbuf_t *b, const void *src, size_t n)
+static ExifEntry *gps_entry(ExifData *d, int tag)
 {
-    if (b->len + n <= b->cap) memcpy(b->p + b->len, src, n);
-    b->len += n;
+    ExifContent *gps = d->ifd[EXIF_IFD_GPS];
+    ExifEntry *e;
+    int format;
+    unsigned long components;
+    unsigned size;
+    if (!gps || gps_tag_layout(tag, &format, &components, &size) < 0)
+        return NULL;
+    e = ex.content_get_entry(gps, tag);
+    if (!e) {
+        e = ex.entry_new();
+        if (!e)
+            return NULL;
+        e->tag = tag;
+        ex.content_add_entry(gps, e);
+        ex.entry_initialize(e, tag);        /* sets the tag's fields; may leave data NULL */
+    }
+    if (!e->data || e->size < size) {
+        unsigned char *nd = realloc(e->data, size);
+        if (!nd)
+            return NULL;
+        memset(nd, 0, size);
+        e->data = nd;
+        e->size = size;
+    }
+    e->format = format;
+    e->components = components;
+    return e;
 }
 
-static unsigned rd16(const unsigned char *p, int le)
+static void dms(double v, unsigned char *out, int order)
 {
-    return le ? (unsigned)(p[0] | p[1] << 8) : (unsigned)(p[0] << 8 | p[1]);
+    double a = v < 0 ? -v : v;
+    unsigned deg = (unsigned)a;
+    double m = (a - deg) * 60.0;
+    unsigned min = (unsigned)m;
+    double s = (m - min) * 60.0;
+    ExifRational r;
+    r.numerator = deg; r.denominator = 1;
+    ex.set_rational(out, order, r);
+    r.numerator = min; r.denominator = 1;
+    ex.set_rational(out + sizeof(ExifRational), order, r);
+    r.numerator = (ExifLong)(s * 10000.0 + 0.5); r.denominator = 10000;
+    ex.set_rational(out + 2 * sizeof(ExifRational), order, r);
 }
 
-static uint32_t rd32(const unsigned char *p, int le)
+static int set_ascii(ExifData *d, int tag, const char *s, unsigned n)
 {
-    return le ? (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24
-              : (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3];
+    ExifEntry *e = gps_entry(d, tag);
+    if (!e || e->size < n)
+        return -1;
+    memset(e->data, 0, e->size);
+    memcpy(e->data, s, strnlen(s, n));
+    return 0;
 }
 
-/* Rational degrees/minutes/seconds for a non-negative angle. */
-static void dms(double v, uint32_t *r)
+static int set_rational(ExifData *d, int tag, ExifLong num, ExifLong den)
 {
-    uint32_t deg, min, sec;
-    deg = (uint32_t)v;
-    v = (v - deg) * 60.0;
-    min = (uint32_t)v;
-    sec = (uint32_t)((v - min) * 60.0 * 10000.0 + 0.5);
-    r[0] = deg; r[1] = 1; r[2] = min; r[3] = 1; r[4] = sec; r[5] = 10000;
-}
-
-typedef struct {
-    int has_lat, has_lon, has_alt, has_heading, has_time;
-    double lat, lon, alt, heading;
-    int64_t utc_ms;
-} geo_t;
-
-/* Append a GPS IFD with the given values; returns its offset in the TIFF. */
-static uint32_t append_gps_ifd(tbuf_t *t, const geo_t *g)
-{
-    tbuf_t out;
-    uint32_t base, n;
-    int entries = 1;                                    /* GPSVersionID */
-
-    if (g->has_lat) entries += 2;
-    if (g->has_lon) entries += 2;
-    if (g->has_alt) entries += 2;
-    if (g->has_heading) entries += 2;
-    if (g->has_time) entries += 3;                      /* timestamp, datestamp, map datum */
-
-    out.p = malloc(4096);
-    if (!out.p)
-        return 0;
-    out.len = 0;
-    out.cap = 4096;
-    out.le = t->le;
-
-    base = (uint32_t)t->len;
-    put16(&out, (unsigned)entries);
-    n = base + 2 + (uint32_t)entries * 12 + 4;
-
-    put16(&out, 0); put16(&out, TIFF_BYTE); put32(&out, 4);
-    put_bytes(&out, "\x02\x02\x00\x00", 4);
-
-    if (g->has_lat) {
-        unsigned char ref = g->lat < 0 ? 'S' : 'N';
-        put16(&out, 1); put16(&out, TIFF_ASCII); put32(&out, 2);
-        put_bytes(&out, &ref, 1); put_bytes(&out, "\0\0\0", 3);
-        put16(&out, 2); put16(&out, TIFF_RATIONAL); put32(&out, 3); put32(&out, n);
-        n += 24;
-    }
-    if (g->has_lon) {
-        unsigned char ref = g->lon < 0 ? 'W' : 'E';
-        put16(&out, 3); put16(&out, TIFF_ASCII); put32(&out, 2);
-        put_bytes(&out, &ref, 1); put_bytes(&out, "\0\0\0", 3);
-        put16(&out, 4); put16(&out, TIFF_RATIONAL); put32(&out, 3); put32(&out, n);
-        n += 24;
-    }
-    if (g->has_alt) {
-        unsigned char ref = g->alt < 0 ? 1 : 0;
-        put16(&out, 5); put16(&out, TIFF_BYTE); put32(&out, 1);
-        put_bytes(&out, &ref, 1); put_bytes(&out, "\0\0\0", 3);
-        put16(&out, 6); put16(&out, TIFF_RATIONAL); put32(&out, 1); put32(&out, n);
-        n += 8;
-    }
-    if (g->has_heading) {
-        put16(&out, 0x10); put16(&out, TIFF_ASCII); put32(&out, 2);
-        put_bytes(&out, "T\0\0\0", 4);
-        put16(&out, 0x11); put16(&out, TIFF_RATIONAL); put32(&out, 1); put32(&out, n);
-        n += 8;
-    }
-    if (g->has_time) {
-        put16(&out, 7); put16(&out, TIFF_RATIONAL); put32(&out, 3); put32(&out, n);
-        n += 24;
-        put16(&out, 0x12); put16(&out, TIFF_ASCII); put32(&out, 8); put32(&out, n);
-        n += 8;
-        put16(&out, 0x1d); put16(&out, TIFF_ASCII); put32(&out, 11); put32(&out, n);
-        n += 12;
-    }
-    put32(&out, 0);
-
-    if (g->has_lat) {
-        uint32_t r[6];
-        int k;
-        dms(g->lat < 0 ? -g->lat : g->lat, r);
-        for (k = 0; k < 6; k++) put32(&out, r[k]);
-    }
-    if (g->has_lon) {
-        uint32_t r[6];
-        int k;
-        dms(g->lon < 0 ? -g->lon : g->lon, r);
-        for (k = 0; k < 6; k++) put32(&out, r[k]);
-    }
-    if (g->has_alt) {
-        uint32_t mm = g->alt < 0 ? (uint32_t)(-g->alt * 1000.0 + 0.5) : (uint32_t)(g->alt * 1000.0 + 0.5);
-        put32(&out, mm); put32(&out, 1000);
-    }
-    if (g->has_heading) {
-        put32(&out, (uint32_t)(g->heading * 100.0 + 0.5)); put32(&out, 100);
-    }
-    if (g->has_time) {
-        time_t sec = g->utc_ms > 0 ? (time_t)(g->utc_ms / 1000) : time(NULL);
-        struct tm tm;
-        char ds[16] = "";
-        gmtime_r(&sec, &tm);
-        put32(&out, (uint32_t)tm.tm_hour); put32(&out, 1);
-        put32(&out, (uint32_t)tm.tm_min); put32(&out, 1);
-        put32(&out, (uint32_t)tm.tm_sec); put32(&out, 1);
-        put_bytes(&out, "WGS-84\0\0", 8);
-        snprintf(ds, sizeof ds, "%04d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
-        put_bytes(&out, ds, 12);
-    }
-
-    {
-        unsigned char *np = realloc(t->p, t->len + out.len);
-        if (!np) { free(out.p); return 0; }
-        t->p = np;
-        memcpy(t->p + t->len, out.p, out.len);
-        t->len += out.len;
-        t->cap = t->len;
-    }
-    free(out.p);
-    return base;
+    ExifEntry *e = gps_entry(d, tag);
+    ExifRational r = { num, den };
+    if (!e || e->size < sizeof(ExifRational))
+        return -1;
+    ex.set_rational(e->data, ex.data_get_byte_order(d), r);
+    return 0;
 }
 
 int exif_gps_write(const char *path, double lat, double lon, int has_alt, double alt,
                    int has_heading, double heading, int64_t utc_ms)
 {
     FILE *f = NULL;
-    long fsize, pos;
-    unsigned char *jpeg = NULL, *tiff = NULL, *app1 = NULL;
-    size_t tiff_len = 0, new_tiff_len, new_app1_len;
-    int le, rc = -1, have_exif = 0;
-    tbuf_t t;
-    geo_t g;
+    long fsize;
+    unsigned char *jpeg = NULL, *tiff = NULL, *saved = NULL;
+    unsigned int tiff_len = 0, saved_len = 0;
+    size_t seg_start = 0, seg_end = 0;
+    ExifData *d = NULL;
+    int rc = -1, have_exif = 0;
+    int byte_order;
 
-    memset(&g, 0, sizeof g);
-    g.has_lat = g.has_lon = 1;
-    g.lat = lat; g.lon = lon;
-    g.has_alt = has_alt; g.alt = alt;
-    g.has_heading = has_heading; g.heading = heading;
-    g.has_time = 1; g.utc_ms = utc_ms;
+    if (exif_load() < 0)
+        return -1;
 
     f = fopen(path, "rb");
-    if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0 || (fsize = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) goto out;
+    if (!f)
+        return -1;
+    if (fseek(f, 0, SEEK_END) != 0 || (fsize = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0)
+        goto out;
     jpeg = malloc((size_t)fsize);
-    if (!jpeg || fread(jpeg, 1, (size_t)fsize, f) != (size_t)fsize) goto out;
+    if (!jpeg || fread(jpeg, 1, (size_t)fsize, f) != (size_t)fsize)
+        goto out;
 
-    /* Locate the APP1 Exif segment. */
-    pos = 2;
-    while (pos + 4 <= fsize) {
-        unsigned char *m = jpeg + pos;
-        unsigned len;
-        if (m[0] != 0xFF) break;
-        if (m[1] == 0xFF) { pos++; continue; }
-        if (m[1] == 0xDA || m[1] == 0xD9) break;
-        len = (unsigned)rd16(m + 2, 0);
-        if (len < 2 || pos + 2 + len > fsize) break;
-        if (m[1] == 0xE1 && len > 8 && memcmp(m + 4, "Exif\0\0", 6) == 0) {
-            have_exif = 1;
-            tiff = m + 10;
-            tiff_len = len - 8;
-            break;
-        }
-        pos += 2 + len;
-    }
-    if (!have_exif) goto out;
-
-    le = (tiff[0] == 'I');
-    if (!((tiff[0] == 'I' && tiff[1] == 'I') || (tiff[0] == 'M' && tiff[1] == 'M'))) goto out;
-    if (rd16(tiff + 2, le) != 42) goto out;
-
+    /* Locate the APP1 Exif segment (between SOI and SOS). */
     {
-        uint32_t ifd0 = rd32(tiff + 4, le);
-        unsigned n, i;
-        unsigned char *nt;
-        uint32_t gps_entry_pos = 0;
-        int have_gps = 0;
-
-        if (ifd0 + 2 > tiff_len) goto out;
-        n = rd16(tiff + ifd0, le);
-        if (ifd0 + 2 + (uint32_t)n * 12 + 4 > tiff_len) goto out;
-        for (i = 0; i < n; i++) {
-            unsigned char *e = tiff + ifd0 + 2 + i * 12;
-            if (rd16(e, le) == TAG_GPS_IFD) {
-                gps_entry_pos = (uint32_t)(e - tiff);
-                have_gps = 1;
+        long pos = 2;
+        while (pos + 4 <= fsize) {
+            unsigned char *m = jpeg + pos;
+            unsigned len;
+            if (m[0] != 0xFF)
+                break;
+            if (m[1] == 0xFF) { pos++; continue; }
+            if (m[1] == 0xDA || m[1] == 0xD9)
+                break;
+            len = (unsigned)m[2] << 8 | m[3];
+            if (len < 2 || pos + 2 + len > fsize)
+                break;
+            if (m[1] == 0xE1 && len > 8 && memcmp(m + 4, "Exif\0\0", 6) == 0) {
+                have_exif = 1;
+                seg_start = (size_t)pos;
+                seg_end = seg_start + 2 + len;
+                tiff = m + 4;           /* "Exif\0\0" + TIFF: libexif needs the prefix for the thumbnail */
+                tiff_len = len - 2;
                 break;
             }
+            pos += 2 + len;
         }
+    }
+    if (!have_exif)
+        goto out;
 
-        /* Copy the TIFF into a growable buffer and append the new value area. */
+    /* Parse the existing metadata (all IFDs, MakerNote, thumbnail) from the APP1 payload. */
+    d = ex.data_new_from_data(tiff, tiff_len);
+    if (!d)
+        goto out;
+    ex.data_set_option(d, EXIF_DATA_OPTION_DONT_CHANGE_MAKER_NOTE);
+    byte_order = ex.data_get_byte_order(d);
+
+    if (set_ascii(d, GPS_VERSION_ID, "\x02\x02\x00\x00", 4) < 0)
+        goto out;
+
+    {
+        ExifEntry *e;
+        if (set_ascii(d, GPS_LATITUDE_REF, lat < 0 ? "S" : "N", 2) < 0)
+            goto out;
+        e = gps_entry(d, GPS_LATITUDE);
+        if (!e || e->size < 3 * sizeof(ExifRational))
+            goto out;
+        dms(lat, e->data, byte_order);
+        if (set_ascii(d, GPS_LONGITUDE_REF, lon < 0 ? "W" : "E", 2) < 0)
+            goto out;
+        e = gps_entry(d, GPS_LONGITUDE);
+        if (!e || e->size < 3 * sizeof(ExifRational))
+            goto out;
+        dms(lon, e->data, byte_order);
+    }
+
+    if (has_alt) {
+        ExifEntry *e = gps_entry(d, GPS_ALTITUDE_REF);
+        if (!e || e->size < 1)
+            goto out;
+        e->data[0] = alt < 0 ? 1 : 0;
+        if (set_rational(d, GPS_ALTITUDE, (ExifLong)(alt < 0 ? -alt * 1000.0 + 0.5 : alt * 1000.0 + 0.5), 1000) < 0)
+            goto out;
+    }
+
+    if (has_heading) {
+        if (set_ascii(d, GPS_IMG_DIRECTION_REF, "T", 2) < 0)
+            goto out;
+        if (set_rational(d, GPS_IMG_DIRECTION, (ExifLong)(heading * 100.0 + 0.5), 100) < 0)
+            goto out;
+    }
+
+    {
+        time_t sec = utc_ms > 0 ? (time_t)(utc_ms / 1000) : time(NULL);
+        struct tm tm;
+        char ds[24];
+        gmtime_r(&sec, &tm);
+        snprintf(ds, sizeof ds, "%04d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+        if (set_ascii(d, GPS_MAP_DATUM, "WGS-84\0", 8) < 0)
+            goto out;
+        if (set_ascii(d, GPS_DATE_STAMP, ds, 11) < 0)
+            goto out;
         {
-            size_t pad = (tiff_len + 1) & ~(size_t)1;   /* even offset */
-            nt = malloc(pad + 4096);
-            if (!nt) goto out;
-            memset(nt, 0, pad + 4096);
-            memcpy(nt, tiff, tiff_len);
-            t.p = nt; t.len = pad; t.cap = pad + 4096; t.le = le;
-        }
-
-        {
-            uint32_t new_gps = append_gps_ifd(&t, &g);
-            if (!new_gps) { free(t.p); goto out; }
-
-            if (have_gps) {
-                /* Repoint IFD0's GPS pointer; the old GPS IFD stays as unreachable bytes. */
-                unsigned char *e = t.p + gps_entry_pos;
-                if (le) { e[8] = new_gps; e[9] = new_gps >> 8; e[10] = new_gps >> 16; e[11] = new_gps >> 24; }
-                else    { e[8] = new_gps >> 24; e[9] = new_gps >> 16; e[10] = new_gps >> 8; e[11] = new_gps; }
-            } else {
-                /* Add a GPS pointer to IFD0 by appending a rebuilt copy of it. */
-                unsigned nn = n + 1, j, k;
-                uint32_t new_ifd0;
-                size_t newsize = t.len + 2 + (size_t)nn * 12 + 4;
-                unsigned char *grown = realloc(t.p, newsize);
-                if (!grown) { free(t.p); goto out; }
-                t.p = grown;
-                t.cap = newsize;
-                new_ifd0 = (uint32_t)t.len;
-                {
-                    unsigned char old_ifd0[2 + 64 * 12 + 4];
-                    if (n > 64) { free(t.p); goto out; }
-                    memcpy(old_ifd0, t.p + ifd0, 2 + (size_t)n * 12 + 4);
-                    put16(&t, nn);
-                    for (j = 0, k = 0; j < nn; j++) {
-                        if (k >= n || rd16(old_ifd0 + 2 + k * 12, le) >= TAG_GPS_IFD) {
-                            put16(&t, TAG_GPS_IFD); put16(&t, TIFF_LONG); put32(&t, 1); put32(&t, new_gps);
-                        } else {
-                            put_bytes(&t, old_ifd0 + 2 + k * 12, 12);
-                            k++;
-                        }
-                    }
-                    put32(&t, rd32(old_ifd0 + 2 + n * 12, le));
-                }
-                if (le) {
-                    t.p[4] = (unsigned char)new_ifd0; t.p[5] = (unsigned char)(new_ifd0 >> 8);
-                    t.p[6] = (unsigned char)(new_ifd0 >> 16); t.p[7] = (unsigned char)(new_ifd0 >> 24);
-                } else {
-                    t.p[4] = (unsigned char)(new_ifd0 >> 24); t.p[5] = (unsigned char)(new_ifd0 >> 16);
-                    t.p[6] = (unsigned char)(new_ifd0 >> 8); t.p[7] = (unsigned char)new_ifd0;
-                }
-            }
-
-            new_tiff_len = t.len;
-            new_app1_len = new_tiff_len + 8;   /* length field, "Exif\0\0" and tiff */
-            if (new_app1_len > 0xFFFF) { free(t.p); goto out; }
-            app1 = malloc(new_app1_len + 2);   /* plus the FFE1 marker */
-            if (!app1) { free(t.p); goto out; }
-            app1[0] = 0xFF; app1[1] = 0xE1;
-            app1[2] = (unsigned char)(new_app1_len >> 8);
-            app1[3] = (unsigned char)new_app1_len;
-            memcpy(app1 + 4, "Exif\0\0", 6);
-            memcpy(app1 + 10, t.p, new_tiff_len);
-            free(t.p);
+            ExifEntry *e = gps_entry(d, GPS_TIME_STAMP);
+            ExifRational r;
+            if (!e || e->size < 3 * sizeof(ExifRational))
+                goto out;
+            r.numerator = (ExifLong)tm.tm_hour; r.denominator = 1;
+            ex.set_rational(e->data, byte_order, r);
+            r.numerator = (ExifLong)tm.tm_min; r.denominator = 1;
+            ex.set_rational(e->data + sizeof(ExifRational), byte_order, r);
+            r.numerator = (ExifLong)tm.tm_sec; r.denominator = 1;
+            ex.set_rational(e->data + 2 * sizeof(ExifRational), byte_order, r);
         }
     }
 
-    /* Rewrite: SOI, new APP1, original bytes after the old APP1 segment. */
+    ex.data_save_data(d, &saved, &saved_len);
+    if (!saved || saved_len < 8 || seg_end < 4)
+        goto out;
+
     {
         char tmp[1024];
         int fd;
-        size_t old_seg_end = (size_t)pos + 2 + rd16(jpeg + pos + 2, 0);
+        unsigned char *seg = malloc(saved_len + 4);   /* FFE1, length, payload ("Exif\0\0"+TIFF) */
+        size_t segen = saved_len + 4;
+        if (!seg)
+            goto out;
+        if (saved_len + 2 > 0xFFFF) { free(seg); goto out; }
+        seg[0] = 0xFF; seg[1] = 0xE1;
+        seg[2] = (unsigned char)((saved_len + 2) >> 8);
+        seg[3] = (unsigned char)(saved_len + 2);
+        memcpy(seg + 4, saved, saved_len);
+
         snprintf(tmp, sizeof tmp, "%s.g360tmp", path);
         fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-        if (fd < 0) goto out;
-        if (write(fd, jpeg, 2) != 2) goto fail_tmp;
-        if (write(fd, app1, new_app1_len + 2) != (ssize_t)(new_app1_len + 2)) goto fail_tmp;
-        if (old_seg_end < (size_t)fsize) {
-            size_t off = old_seg_end;
+        if (fd < 0) { free(seg); goto out; }
+        if (write(fd, jpeg, 2) != 2 ||
+            write(fd, seg, segen) != (ssize_t)segen) {
+            close(fd); unlink(tmp); free(seg); goto out;
+        }
+        free(seg);
+        if (seg_end < (size_t)fsize) {
+            size_t off = seg_end;
             while (off < (size_t)fsize) {
                 ssize_t w = write(fd, jpeg + off, (size_t)fsize - off);
-                if (w <= 0) goto fail_tmp;
+                if (w <= 0) { close(fd); unlink(tmp); goto out; }
                 off += (size_t)w;
             }
         }
-        if (fsync(fd) < 0) goto fail_tmp;
-        if (close(fd) < 0) goto out;
+        if (fsync(fd) < 0) { close(fd); unlink(tmp); goto out; }
+        if (close(fd) < 0) { unlink(tmp); goto out; }
         if (rename(tmp, path) < 0) { unlink(tmp); goto out; }
         rc = 0;
-        goto out;
-fail_tmp:
-        close(fd);
-        unlink(tmp);
-        goto out;
     }
 
 out:
-    if (f) fclose(f);
+    if (d)
+        ex.data_free(d);
+    free(saved);
     free(jpeg);
-    free(app1);
+    if (f) fclose(f);
     return rc;
 }
