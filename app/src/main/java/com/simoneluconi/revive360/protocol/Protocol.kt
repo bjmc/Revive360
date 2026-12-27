@@ -101,6 +101,8 @@ data class GeoLocation(
     val heading: Double? = null,
     /** UTC epoch milliseconds of the fix. */
     val utcMs: Long,
+    /** Reported accuracy in metres (not sent to the camera; for the app log only). */
+    val accuracyM: Float? = null,
 )
 
 /** One camera setting: protocol id (`mode`, `lens`, `video_size`, ...) and its accepted tokens. */

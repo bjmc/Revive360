@@ -69,18 +69,29 @@ class LocationSource(context: Context) {
         ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    /** The current fix, or null when there is none yet or it is stale. */
+    /**
+     * The most accurate fresh fix, or null when there is none or even the best is too coarse.
+     * A late network fix must not replace an earlier, much more precise GPS one.
+     */
     fun current(): GeoLocation? {
-        val loc = location ?: return null
-        val now = System.currentTimeMillis()
-        if (now - loc.time > MAX_AGE_MS) return null
+        val loc = fresh() ?: return null
+        val accuracy = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
+        if (accuracy > MAX_ACCURACY_M) return null
         return GeoLocation(
             lat = loc.latitude,
             lon = loc.longitude,
             alt = if (loc.hasAltitude()) loc.altitude else null,
             heading = heading(),
             utcMs = loc.time,
+            accuracyM = accuracy,
         )
+    }
+
+    private fun fresh(): Location? {
+        val loc = location ?: return null
+        val now = System.currentTimeMillis()
+        if (now - loc.time > MAX_AGE_MS) return null
+        return loc
     }
 
     /** Degrees clockwise from true north of the phone's rear camera, or null without a reliable compass. */
@@ -96,11 +107,21 @@ class LocationSource(context: Context) {
     }
 
     private fun onLocation(loc: Location) {
-        location = loc
-        declinationDeg = GeomagneticField(
-            loc.latitude.toFloat(), loc.longitude.toFloat(),
-            if (loc.hasAltitude()) loc.altitude.toFloat() else 0f, loc.time,
-        ).declination
+        val best = location
+        if (best == null || better(loc, best)) {
+            location = loc
+            declinationDeg = GeomagneticField(
+                loc.latitude.toFloat(), loc.longitude.toFloat(),
+                if (loc.hasAltitude()) loc.altitude.toFloat() else 0f, loc.time,
+            ).declination
+        }
+    }
+
+    /** Lower reported accuracy wins; a newer fix wins a tie. */
+    private fun better(candidate: Location, current: Location): Boolean {
+        val ca = if (candidate.hasAccuracy()) candidate.accuracy else Float.MAX_VALUE
+        val oa = if (current.hasAccuracy()) current.accuracy else Float.MAX_VALUE
+        return ca < oa - ACCURACY_TIE_M || (kotlin.math.abs(ca - oa) <= ACCURACY_TIE_M && candidate.time > current.time)
     }
 
     @SuppressLint("MissingPermission")
@@ -108,7 +129,8 @@ class LocationSource(context: Context) {
         var best: Location? = null
         for (provider in providers()) {
             val l = runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() ?: continue
-            if (best == null || l.time > best.time) best = l
+            if (System.currentTimeMillis() - l.time > MAX_AGE_MS) continue
+            if (best == null || better(l, best)) best = l
         }
         return best
     }
@@ -128,5 +150,8 @@ class LocationSource(context: Context) {
 
     private companion object {
         const val MAX_AGE_MS = 60_000L
+        /** Coarser than this (metres, 68% radius) is not a position worth writing into a photo. */
+        const val MAX_ACCURACY_M = 100f
+        const val ACCURACY_TIE_M = 5f
     }
 }

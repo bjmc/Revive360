@@ -564,7 +564,7 @@ class CameraController(
         _capturing.value = true
         try {
             val geo = captureLocation(mode)
-            EventLog.log("Capture: ${mode.wire}${quality?.let { " / $it" } ?: ""}${if (geo != null) " geotag" else ""}")
+            EventLog.log("Capture: ${mode.wire}${quality?.let { " / $it" } ?: ""}${geo?.let { " geotag ±${it.accuracyM?.toInt() ?: "?"}m" } ?: ""}")
             val result = cameraCall(afterLiveView) { client.capture(mode, quality, location = geo) }
             EventLog.log("Capture: ${result.files.joinToString { it.name }} in ${result.durationMs} ms")
             _lastCapture.value = result
