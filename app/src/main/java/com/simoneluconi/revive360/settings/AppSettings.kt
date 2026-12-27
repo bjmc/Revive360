@@ -61,6 +61,10 @@ class AppSettings(context: Context) {
     /** Where downloads and what is made on the phone are saved. */
     val saveFolder: StateFlow<SaveFolder> = _saveFolder.asStateFlow()
 
+    private val _geotag = MutableStateFlow(prefs.getBoolean(GEOTAG, false))
+    /** Write the phone's position and heading into the camera's photos (off by default). */
+    val geotag: StateFlow<Boolean> = _geotag.asStateFlow()
+
     private val _devHost = MutableStateFlow(prefs.getString(DEV_HOST, null))
     /**
      * Debug builds only: "host:port" of a camera server reached over the phone's normal network
@@ -103,6 +107,11 @@ class AppSettings(context: Context) {
         prefs.edit { putString(SAVE_PLACE, folder.place.name).putString(SAVE_NAME, folder.name) }
     }
 
+    fun setGeotag(on: Boolean) {
+        _geotag.value = on
+        prefs.edit { putBoolean(GEOTAG, on) }
+    }
+
     fun setDevHost(host: String?) {
         val value = host?.trim()?.takeIf { it.isNotEmpty() }
         _devHost.value = value
@@ -119,6 +128,7 @@ class AppSettings(context: Context) {
         const val DEV_HOST = "dev_host"
         const val SAVE_PLACE = "save_place"
         const val SAVE_NAME = "save_name"
+        const val GEOTAG = "geotag"
 
         inline fun <reified T : Enum<T>> enumOr(name: String?, default: T): T =
             enumValues<T>().firstOrNull { it.name == name } ?: default

@@ -269,6 +269,59 @@ static int in_list(const char *v, const char *const *list, int n)
     return 0;
 }
 
+typedef struct {
+    int has_lat, has_lon, has_alt, has_heading;
+    double lat, lon, alt, heading;
+    int64_t utc_ms;
+} geotag_t;
+
+/* `location` object of a capture request (protocol §5.3): lat/lon required,
+ * alt/heading/utc_ms optional. Returns 0 when absent or valid, -1 if invalid. */
+static int parse_location(const jobj_t *o, geotag_t *g)
+{
+    jobj_t loc;
+    int rc = jobj_get_obj(o, "location", &loc);
+    int wrong = 0;
+    double v;
+
+    memset(g, 0, sizeof *g);
+    if (rc == 0)
+        return 0;
+    if (rc < 0)
+        return -1;
+    if (jobj_get_num(&loc, "lat", &v) != 1 || !(v >= -90.0 && v <= 90.0))
+        return -1;
+    g->has_lat = 1;
+    g->lat = v;
+    if (jobj_get_num(&loc, "lon", &v) != 1 || !(v >= -180.0 && v <= 180.0))
+        return -1;
+    g->has_lon = 1;
+    g->lon = v;
+    switch (jobj_get_num(&loc, "alt", &v)) {
+    case 0: break;
+    case 1: g->has_alt = 1; g->alt = v; break;
+    default: return -1;
+    }
+    switch (jobj_get_num(&loc, "heading", &v)) {
+    case 0: break;
+    case 1: g->has_heading = 1; g->heading = v; break;
+    default: return -1;
+    }
+    switch (jobj_get_num(&loc, "utc_ms", &v)) {
+    case 0: break;
+    case 1: if (v < 0) return -1; g->utc_ms = (int64_t)v; break;
+    default: return -1;
+    }
+    if (jobj_get_str(&loc, "datum", &wrong)) {
+        /* Only WGS-84 is defined today */
+    } else if (wrong) {
+        return -1;
+    }
+    if (g->has_alt && !(g->alt > -1000.0 && g->alt < 100000.0))
+        return -1;
+    return 0;
+}
+
 void api_capture(req_t *r)
 {
     adapter_t *a = &g_srv.ad;
@@ -281,9 +334,14 @@ void api_capture(req_t *r)
     int64_t t0;
     sbuf_t b;
     int ok = 0;
+    geotag_t geo;
 
     if (jobj_parse(r->body, r->body_len, &o) < 0) {
         http_send_error(r, 400, "bad_request", "body is not a JSON object");
+        return;
+    }
+    if (parse_location(&o, &geo) < 0) {
+        http_send_error(r, 400, "bad_request", "invalid field: location");
         return;
     }
     mode_s = jobj_get_str(&o, "mode", &wrong);
@@ -395,6 +453,21 @@ void api_capture(req_t *r)
         return;
     }
     LOGI("capture: done in %lld ms, %d file(s)", (long long)(now_ms_mono() - t0), t.n);
+
+    if (geo.has_lat && geo.has_lon) {
+        for (int i = 0; i < t.n; i++) {
+            char abs[1200];
+            if (strcmp(file_kind(t.f[i].rel), "photo") != 0)
+                continue;
+            if (path_resolve(t.f[i].rel, abs, sizeof abs) < 0)
+                continue;
+            if (exif_gps_write(abs, geo.lat, geo.lon, geo.has_alt, geo.alt,
+                               geo.has_heading, geo.heading, geo.utc_ms) == 0)
+                LOGI("capture: geotagged %s", t.f[i].rel);
+            else
+                LOGW("capture: cannot geotag %s", t.f[i].rel);
+        }
+    }
 
     sbuf_init(&b);
     sbuf_puts(&b, "{\"files\":");

@@ -1,0 +1,132 @@
+package com.simoneluconi.revive360.location
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.simoneluconi.revive360.protocol.GeoLocation
+import kotlin.math.atan2
+
+/**
+ * The phone's position and the camera's heading, sampled for geotagging a capture. The heading is the
+ * azimuth of the phone's rear camera (device -Z, held upright as when aiming it), relative to true north.
+ */
+class LocationSource(context: Context) {
+    private val app = context.applicationContext
+    private val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+
+    @Volatile
+    private var location: Location? = null
+    @Volatile
+    private var rotation: FloatArray? = null
+    @Volatile
+    private var declinationDeg: Float? = null
+    private var active = false
+
+    private val locationListener = LocationListener { loc -> onLocation(loc) }
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = event.values.copyOf()
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    @SuppressLint("MissingPermission")
+    fun start() {
+        if (active) return
+        active = true
+        if (hasLocationPermission()) {
+            for (provider in providers()) {
+                runCatching { locationManager.requestLocationUpdates(provider, 1000L, 0f, locationListener, Looper.getMainLooper()) }
+            }
+            lastKnown()?.let { onLocation(it) }
+        }
+        sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sensors.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI, 0)
+        }
+    }
+
+    fun stop() {
+        if (!active) return
+        active = false
+        runCatching { locationManager.removeUpdates(locationListener) }
+        sensors.unregisterListener(sensorListener)
+    }
+
+    fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** The current fix, or null when there is none yet or it is stale. */
+    fun current(): GeoLocation? {
+        val loc = location ?: return null
+        val now = System.currentTimeMillis()
+        if (now - loc.time > MAX_AGE_MS) return null
+        return GeoLocation(
+            lat = loc.latitude,
+            lon = loc.longitude,
+            alt = if (loc.hasAltitude()) loc.altitude else null,
+            heading = heading(),
+            utcMs = loc.time,
+        )
+    }
+
+    /** Degrees clockwise from true north of the phone's rear camera, or null without a reliable compass. */
+    private fun heading(): Double? {
+        val rv = rotation ?: return null
+        val decl = declinationDeg ?: return null
+        val r = FloatArray(9)
+        SensorManager.getRotationMatrixFromVector(r, rv)
+        val east = -r[2].toDouble()
+        val north = -r[5].toDouble()
+        if (east == 0.0 && north == 0.0) return null
+        return ((Math.toDegrees(atan2(east, north)) + decl) % 360.0 + 360.0) % 360.0
+    }
+
+    private fun onLocation(loc: Location) {
+        location = loc
+        declinationDeg = GeomagneticField(
+            loc.latitude.toFloat(), loc.longitude.toFloat(),
+            if (loc.hasAltitude()) loc.altitude.toFloat() else 0f, loc.time,
+        ).declination
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun lastKnown(): Location? {
+        var best: Location? = null
+        for (provider in providers()) {
+            val l = runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            if (best == null || l.time > best.time) best = l
+        }
+        return best
+    }
+
+    private fun providers(): List<String> {
+        val out = mutableListOf<String>()
+        val fine = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fine) {
+            locationManager.getProviders(true).filterTo(out) {
+                it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER
+            }
+        } else if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            out += LocationManager.NETWORK_PROVIDER
+        }
+        return out
+    }
+
+    private companion object {
+        const val MAX_AGE_MS = 60_000L
+    }
+}

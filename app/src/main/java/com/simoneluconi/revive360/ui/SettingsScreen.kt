@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -58,6 +60,7 @@ fun SettingsScreen() {
     val accent by app.settings.accent.collectAsStateWithLifecycle()
     val haptics by app.settings.haptics.collectAsStateWithLifecycle()
     val volumeShutter by app.settings.volumeShutter.collectAsStateWithLifecycle()
+    val geotag by app.settings.geotag.collectAsStateWithLifecycle()
     val camera by app.store.camera.collectAsStateWithLifecycle()
     val cameras by app.store.cameras.collectAsStateWithLifecycle()
     val state by app.controller.state.collectAsStateWithLifecycle()
@@ -68,6 +71,10 @@ fun SettingsScreen() {
     var confirmPower by remember { mutableStateOf<Boolean?>(null) }   // true = off, false = reboot
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
+    val context = LocalContext.current
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) app.settings.setGeotag(true)
+    }
 
     ScreenScaffold(title = stringResource(R.string.settings_title)) {
         SectionTitle(stringResource(R.string.settings_camera))
@@ -177,6 +184,27 @@ fun SettingsScreen() {
                 title = stringResource(R.string.settings_volume_shutter),
                 subtitle = stringResource(R.string.settings_volume_shutter_hint),
                 trailing = { Toggle(volumeShutter, app.settings::setVolumeShutter) },
+            )
+            Hairline()
+            SettingRow(
+                title = stringResource(R.string.settings_geotag),
+                subtitle = stringResource(R.string.settings_geotag_hint),
+                trailing = {
+                    Toggle(geotag, onChange = { on ->
+                        if (!on) {
+                            app.settings.setGeotag(false)
+                        } else if (hasLocationPermission(context)) {
+                            app.settings.setGeotag(true)
+                        } else {
+                            locationPermission.launch(
+                                arrayOf(
+                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        }
+                    })
+                },
             )
         }
 
@@ -348,3 +376,9 @@ private fun LanguageSection() {
         }
     }
 }
+
+private fun hasLocationPermission(context: android.content.Context): Boolean =
+    androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED ||
+        androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED

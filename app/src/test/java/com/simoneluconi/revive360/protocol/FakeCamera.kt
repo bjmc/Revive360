@@ -18,6 +18,7 @@ class FakeCamera : AutoCloseable {
     val requests = mutableListOf<String>()
     var busy = false
     var lastTimeBody: String? = null
+    var lastCaptureBody: String? = null
     /** Current settings; `lens` is unknown to the camera (null). */
     val settings = linkedMapOf<String, String?>("mode" to "photo", "lens" to null, "video_size" to "3840x1920@30")
 
@@ -50,6 +51,7 @@ class FakeCamera : AutoCloseable {
             method == "GET" && path == "/api/v1/files" -> json(ex, 200, FILES)
             method == "POST" && path == "/api/v1/capture" -> {
                 val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+                lastCaptureBody = body
                 when {
                     busy -> error(ex, 409, "busy")
                     "\"photo\"" in body -> json(ex, 200, """{"files":[{"path":"DCIM/100PHOTO/360_0043.JPG","name":"360_0043.JPG","size":5,"mtime":1,"kind":"photo"}],"duration_ms":2410}""")
@@ -138,6 +140,7 @@ class FakeCamera : AutoCloseable {
                "leds":[{"id":"status_r","label":"Status (red)","role":"status_red","states":["off","on","blink","auto"]},
                        {"id":"front","label":"Front","role":"front","states":["off","on"]}],
                "debug_log":true,
+               "geotag":true,
                "settings":[{"id":"mode","values":["photo","video"]},{"id":"lens","values":["dual","rear"]},{"id":"bogus"},
                            {"id":"video_size","values":["3840x1920@30","2560x1280@30"]}]}}
         """.trimIndent()

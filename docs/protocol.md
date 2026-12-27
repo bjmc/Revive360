@@ -120,6 +120,7 @@ A missing key means "not supported" (`false`, empty list).
   "debug_log": true,
   "time": true,
   "power": true,
+  "geotag": true,
   "settings": [
     { "id": "mode",       "values": ["photo", "video", "timelapse", "looping"] },
     { "id": "lens",       "values": ["dual", "rear", "front"] },
@@ -143,6 +144,7 @@ A missing key means "not supported" (`false`, empty list).
 | `debug_log` | bool | §5.9 is available. |
 | `time` | bool | §5.10 is available: the app may set the camera clock. |
 | `power` | bool | §5.15 is available: the app may reboot or switch off the camera. |
+| `geotag` | bool | §5.3 accepts a `location` object: the camera writes GPS EXIF tags into the photos it captures. |
 | `settings` | list of `{id, values}` | Camera settings of §5.12, in display order. `id` is one of the ids below (an app ignores ids it does not know); `values` are the accepted tokens. Empty = none. |
 
 Setting ids and their tokens (an adapter offers a subset):
@@ -248,7 +250,11 @@ Polled by the app (suggested every 5 s while the home screen is visible).
 Request:
 
 ```json
-{ "mode": "photo", "quality": "sfine" }
+{
+  "mode": "photo",
+  "quality": "sfine",
+  "location": { "lat": 55.9765, "lon": -3.1987, "alt": 42.5, "heading": 127.4, "utc_ms": 1798368000000 }
+}
 ```
 
 | Field | Required | Values |
@@ -256,6 +262,16 @@ Request:
 | `mode` | yes | one of `capabilities.capture.modes` |
 | `quality` | no | one of `capabilities.capture.photo_qualities`; ignored for `raw` |
 | `resolution` | no | one of `photo_resolutions`, only if `resolution_settable` |
+| `location` | no | Object, only if `capabilities.geotag`. `lat` (−90…90) and `lon` (−180…180) are required; `alt` (metres, WGS-84 ellipsoid), `heading` (degrees clockwise from true north, 0…360) and `utc_ms` (UTC epoch ms of the fix) are optional. Sent with the capture request; the camera writes the tags into each captured JPEG on the card. |
+
+`location` semantics:
+- Written into every JPEG the capture produces, before the response is sent (the file on the card carries
+  the tags: a direct card read needs nothing from the app). A capture that fails to geotag a file still
+  returns it; the file is left untagged and the server logs it. `raw` files are not tagged.
+- Tags: `GPSVersionID`, `GPSLatitude`/`Ref`, `GPSLongitude`/`Ref`, optional `GPSAltitude`/`Ref`,
+  `GPSImgDirection`/`Ref` = `T` (true north), `GPSMapDatum` = `WGS-84`, and `GPSTimeStamp` (UTC, from
+  `utc_ms` or the camera clock when absent) + `GPSDateStamp`. Existing EXIF is preserved.
+- Invalid values or a wrong-typed object → `400 bad_request`.
 
 Semantics:
 - **Synchronous.** The server triggers the capture and responds once the new file(s) are complete

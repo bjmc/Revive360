@@ -34,9 +34,9 @@ class CameraClient(host: String, port: Int = Protocol.PORT, private val connecto
     fun files(): List<CameraFile> = ProtocolJson.files(text("GET", "/api/v1/files"))
 
     /** Waits for the camera to write the file(s): up to its own 30 s timeout, hence the long read timeout. */
-    fun capture(mode: CaptureMode, quality: String? = null, resolution: String? = null): CaptureResult =
+    fun capture(mode: CaptureMode, quality: String? = null, resolution: String? = null, location: GeoLocation? = null): CaptureResult =
         ProtocolJson.capture(
-            text("POST", "/api/v1/capture", ProtocolJson.captureRequest(mode, quality, resolution), CAPTURE_READ_TIMEOUT_MS)
+            text("POST", "/api/v1/capture", ProtocolJson.captureRequest(mode, quality, resolution, location), CAPTURE_READ_TIMEOUT_MS)
         )
 
     fun delete(path: String) {

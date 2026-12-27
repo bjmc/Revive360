@@ -36,6 +36,32 @@ class CameraClientTest {
     }
 
     @Test
+    fun captureCarriesLocationWhenGiven() {
+        val geo = GeoLocation(lat = 55.9765, lon = -3.1987, alt = 42.5, heading = 127.4, utcMs = 1798368000000)
+        client.capture(CaptureMode.PHOTO, "sfine", location = geo)
+        val location = org.json.JSONObject(camera.lastCaptureBody!!).getJSONObject("location")
+        assertEquals(55.9765, location.getDouble("lat"), 1e-9)
+        assertEquals(-3.1987, location.getDouble("lon"), 1e-9)
+        assertEquals(42.5, location.getDouble("alt"), 1e-9)
+        assertEquals(127.4, location.getDouble("heading"), 1e-9)
+        assertEquals(1798368000000, location.getLong("utc_ms"))
+    }
+
+    @Test
+    fun captureOmitsLocationByDefaultAndOptionalFields() {
+        client.capture(CaptureMode.PHOTO)
+        assertTrue("location" !in camera.lastCaptureBody!!)
+        client.capture(CaptureMode.PHOTO, "sfine", location = GeoLocation(lat = 1.0, lon = 2.0, utcMs = 3))
+        val location = org.json.JSONObject(camera.lastCaptureBody!!).getJSONObject("location")
+        assertTrue(!location.has("alt") && !location.has("heading"))
+    }
+
+    @Test
+    fun geotagCapabilityIsRead() {
+        assertTrue(client.info().capabilities.geotag)
+    }
+
+    @Test
     fun errorsCarryTheProtocolCode() {
         camera.busy = true
         try {

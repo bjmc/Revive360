@@ -136,6 +136,9 @@ check "capture no mode 400" 400 "$(req POST /api/v1/capture -d '{"quality":"fine
 check "capture bad mode 501" 501 "$(req POST /api/v1/capture -d '{"mode":"video"}')"
 check "capture bad quality 501" 501 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"ultra"}')"
 check "capture resolution not settable 501" 501 "$(req POST /api/v1/capture -d '{"mode":"photo","resolution":"3072x1728"}')"
+check "capture bad location 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":91,"lon":0}}')"
+check "capture bad location type 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":7}')"
+check "capture missing location lon 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":55}}')"
 # Photo capture in the background; meanwhile: busy, 409, delete 409, 4 parallel downloads.
 curl -s -o "$T/cap1" -w '%{http_code}' -X POST -d '{"mode":"photo","quality":"sfine"}' "$B/api/v1/capture" > "$T/cap1.code" &
 CAP=$!
@@ -157,14 +160,28 @@ contains "capture duration" "$T/cap1" '"duration_ms":'
 n=0; for k in 1 2 3 4; do [ "$(cat "$T/par$k.code")" = 200 ] && cmp -s "$T/par$k" "$SIM/sdcard/DCIM/100PHOTO/360_0001.JPG" && n=$((n + 1)); done
 check "4 parallel downloads during capture" 4 "$n"
 check "thumb of captured photo" 200 "$(req GET /api/v1/thumb/DCIM/100PHOTO/360_0004.JPG)"
+check "capture geotag 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987,"alt":42.5,"heading":127.4,"utc_ms":1798368000000}}' --max-time 45)"
+GEOJPG="$SIM/sdcard/DCIM/100PHOTO/360_0005.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -a -s -GPSLatitude -GPSLongitude -GPSImgDirection -GPSImgDirectionRef -GPSAltitude "$GEOJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "geotag latitude" || bad "geotag latitude ($G)"
+    echo "$G" | grep -q 'GPSLongitude.*3 deg 11' && ok "geotag longitude" || bad "geotag longitude ($G)"
+    echo "$G" | grep -q 'GPSImgDirection.*127.4' && ok "geotag heading" || bad "geotag heading ($G)"
+    echo "$G" | grep -q 'GPSImgDirectionRef.*True North' && ok "geotag heading ref" || bad "geotag heading ref ($G)"
+    echo "$G" | grep -q 'GPSAltitude.*42.5' && ok "geotag altitude" || bad "geotag altitude ($G)"
+    check "geotag preserves jpeg" "ffd8ff" "$(head -c 3 "$GEOJPG" | od -An -tx1 | tr -d ' \n')"
+    check "geotag keeps thumbnail" 200 "$(req GET /api/v1/thumb/DCIM/100PHOTO/360_0005.JPG)"
+else
+    echo "SKIP  geotag tag checks (no exiftool)"
+fi
 check "capture raw+photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw+photo","quality":"fine"}' --max-time 45)"
-contains "raw+photo SRW" "$T/body" '360_0005.SRW'
-contains "raw+photo JPG" "$T/body" '360_0005.JPG'
+contains "raw+photo SRW" "$T/body" '360_0006.SRW'
+contains "raw+photo JPG" "$T/body" '360_0006.JPG'
 cp "$T/body" "$SIM/capture.json"
 check "capture raw 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw"}' --max-time 45)"
 contains "raw SRW" "$T/body" '"kind":"raw"'
 req GET /api/v1/files >/dev/null
-check "files newest first" '"path":"DCIM/100PHOTO/360_0006.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
+check "files newest first" '"path":"DCIM/100PHOTO/360_0007.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
 
 echo "== delete"
 check "delete 200" 200 "$(req DELETE /files/DCIM/100PHOTO/360_0004.JPG)"

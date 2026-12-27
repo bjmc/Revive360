@@ -28,6 +28,8 @@ import com.simoneluconi.revive360.protocol.CameraSettings
 import com.simoneluconi.revive360.protocol.RawLayout
 import com.simoneluconi.revive360.protocol.RawPair
 import com.simoneluconi.revive360.protocol.RawPairs
+import com.simoneluconi.revive360.location.LocationSource
+import com.simoneluconi.revive360.protocol.GeoLocation
 import com.simoneluconi.revive360.settings.AppSettings
 import com.simoneluconi.revive360.settings.CameraStore
 import com.simoneluconi.revive360.settings.PairedCamera
@@ -128,6 +130,7 @@ class CameraController(
         EventLog.log("Unexpected error: ${e.javaClass.simpleName} ${e.message}")
     })
     private val network = CameraNetwork(context)
+    private val location = LocationSource(context)
 
     private val _state = MutableStateFlow<LinkState>(if (store.camera.value == null) LinkState.NotPaired else LinkState.Idle)
     val state: StateFlow<LinkState> = _state.asStateFlow()
@@ -202,6 +205,7 @@ class CameraController(
 
     fun onForeground() {
         foreground = true
+        if (settings.geotag.value) location.start()
         releaseJob?.cancel()
         releaseJob = null
         // A request still searching is left alone: a new one would cancel a join in progress
@@ -212,6 +216,7 @@ class CameraController(
     /** Lets the camera's Wi-Fi go shortly after the app leaves the screen, unless a download runs. */
     fun onBackground() {
         foreground = false
+        location.stop()
         rejoinJob?.cancel()
         releaseJob?.cancel()
         releaseJob = scope.launch {
@@ -558,8 +563,9 @@ class CameraController(
     private suspend fun capture(client: CameraClient, mode: CaptureMode, quality: String?, afterLiveView: Boolean): CaptureResult {
         _capturing.value = true
         try {
-            EventLog.log("Capture: ${mode.wire}${quality?.let { " / $it" } ?: ""}")
-            val result = cameraCall(afterLiveView) { client.capture(mode, quality) }
+            val geo = captureLocation(mode)
+            EventLog.log("Capture: ${mode.wire}${quality?.let { " / $it" } ?: ""}${if (geo != null) " geotag" else ""}")
+            val result = cameraCall(afterLiveView) { client.capture(mode, quality, location = geo) }
             EventLog.log("Capture: ${result.files.joinToString { it.name }} in ${result.durationMs} ms")
             _lastCapture.value = result
             // New files first, then a fresh listing replaces them
@@ -574,6 +580,16 @@ class CameraController(
         } finally {
             _capturing.value = false
         }
+    }
+
+    /** The position to attach when geotagging is on, the camera supports it and a fresh fix exists. */
+    private fun captureLocation(mode: CaptureMode): GeoLocation? {
+        if (mode == CaptureMode.RAW || !settings.geotag.value) return null
+        val caps = (state.value as? LinkState.Connected)?.info?.capabilities ?: return null
+        if (!caps.geotag) return null
+        if (!location.hasLocationPermission()) return null
+        location.start()
+        return location.current()
     }
 
     suspend fun refreshSettings() {
