@@ -38,7 +38,7 @@ Every message, in both directions, is shaped like a JSON schema:
 | msgId | id | Fields read (under `properties`) | Effect |
 |---|---|---|---|
 | `widget-info-req` | 1 | – | UI event 0x12; camera answers with `widget-info-rsp` |
-| `widget-info-rsp` | 2 | `list.items.result.enum`, `list.items.gps.{enum,description}` | phone GPS is written into EXIF |
+| `widget-info-rsp` | 2 | `list.items.result.enum`, `list.items.gps.{enum,description}` | phone GPS is written into EXIF; `handle_bt_app_widget_info` passes the description to `CUINETUtil::SetGPSInfo` — the string grammar and its limits are in [17_native_gps.md](17_native_gps.md) |
 | `cmd-req` | 4 | `action.enum` (`execute`/`dismiss`), `action.description` (command name), `action.items.<Key>.description` (only for `config`; only the **first** key of `items` is read) | runs the command |
 | `cmd-rsp` | 5 | `result.enum` (`success`), `result.description` (`timeout`), `result.value` | |
 | `q-autoshare-rsp` | 7 | `result.enum`, `result.description` | |

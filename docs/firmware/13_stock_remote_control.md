@@ -80,7 +80,7 @@ value is the UI enum written to the key; IDs 33+ invalid):
 | 28 | VIDEO_OUT | 0x1a | 0 NTSC, 1 PAL |
 | 29 | QUICK_RECORDING | 0x21f | 0 OFF, 1 ON |
 | 30 | RESET | — | 0 All, 1 Camera, 2 Connection |
-| 31 | LOCATION_TAG | — | 0 Off, 1 On |
+| 31 | LOCATION_TAG | — | 0 Off, 1 On (the setter behind it: [17_native_gps.md](17_native_gps.md)) |
 | 32 | (Format) | — | 0 No, 1 Yes |
 
 "—" is key 0xc8 (200): handled outside the UI values. The size menus come per lens (9/10, 0/1): the
