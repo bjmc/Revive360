@@ -262,7 +262,7 @@ Request:
 | `mode` | yes | one of `capabilities.capture.modes` |
 | `quality` | no | one of `capabilities.capture.photo_qualities`; ignored for `raw` |
 | `resolution` | no | one of `photo_resolutions`, only if `resolution_settable` |
-| `location` | no | Object, only if `capabilities.geotag`. `lat` (−90…90) and `lon` (−180…180) are required; `alt` (metres, WGS-84 ellipsoid), `heading` (degrees clockwise from true north, 0…360) and `utc_ms` (UTC epoch ms of the fix) are optional. Sent with the capture request; the camera writes the tags into each captured JPEG on the card. |
+| `location` | no | Object, only if `capabilities.geotag`. `lat` and `lon` (numbers) required; `alt` (metres, WGS-84 ellipsoid), `heading` (degrees clockwise from true north) and `utc_ms` (UTC epoch ms of the fix) optional. Sent with the capture request; the camera writes the tags into each captured JPEG on the card. |
 
 `location` semantics:
 - Written into every JPEG the capture produces, before the response is sent (the file on the card carries
@@ -271,7 +271,10 @@ Request:
 - Tags: `GPSVersionID`, `GPSLatitude`/`Ref`, `GPSLongitude`/`Ref`, optional `GPSAltitude`/`Ref`,
   `GPSImgDirection`/`Ref` = `T` (true north), `GPSMapDatum` = `WGS-84`, and `GPSTimeStamp` (UTC, from
   `utc_ms` or the camera clock when absent) + `GPSDateStamp`. Existing EXIF is preserved.
-- Invalid values or a wrong-typed object → `400 bad_request`.
+- The server stores the numbers as sent: it does not range-check them and does not reject `location`
+  (a wrong-typed `location`, or one missing `lat`/`lon`, is treated as absent and the capture proceeds
+  untagged). Clients should send valid WGS-84 values; values are stored as unsigned EXIF rationals, so a
+  negative number is not representable and should be normalised by the client (`heading` 0…<360).
 
 Semantics:
 - **Synchronous.** The server triggers the capture and responds once the new file(s) are complete

@@ -168,10 +168,7 @@ static uint32_t append_gps_ifd(tbuf_t *t, const geo_t *g)
         put32(&out, mm); put32(&out, 1000);
     }
     if (g->has_heading) {
-        double h = g->heading;
-        while (h < 0) h += 360.0;
-        while (h >= 360.0) h -= 360.0;
-        put32(&out, (uint32_t)(h * 100.0 + 0.5)); put32(&out, 100);
+        put32(&out, (uint32_t)(g->heading * 100.0 + 0.5)); put32(&out, 100);
     }
     if (g->has_time) {
         time_t sec = g->utc_ms > 0 ? (time_t)(g->utc_ms / 1000) : time(NULL);
@@ -209,8 +206,6 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
     tbuf_t t;
     geo_t g;
 
-    if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0))
-        return -1;
     memset(&g, 0, sizeof g);
     g.has_lat = g.has_lon = 1;
     g.lat = lat; g.lon = lon;

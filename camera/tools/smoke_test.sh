@@ -136,9 +136,6 @@ check "capture no mode 400" 400 "$(req POST /api/v1/capture -d '{"quality":"fine
 check "capture bad mode 501" 501 "$(req POST /api/v1/capture -d '{"mode":"video"}')"
 check "capture bad quality 501" 501 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"ultra"}')"
 check "capture resolution not settable 501" 501 "$(req POST /api/v1/capture -d '{"mode":"photo","resolution":"3072x1728"}')"
-check "capture bad location 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":91,"lon":0}}')"
-check "capture bad location type 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":7}')"
-check "capture missing location lon 400" 400 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":55}}')"
 # Photo capture in the background; meanwhile: busy, 409, delete 409, 4 parallel downloads.
 curl -s -o "$T/cap1" -w '%{http_code}' -X POST -d '{"mode":"photo","quality":"sfine"}' "$B/api/v1/capture" > "$T/cap1.code" &
 CAP=$!
@@ -174,14 +171,23 @@ if command -v exiftool >/dev/null 2>&1; then
 else
     echo "SKIP  geotag tag checks (no exiftool)"
 fi
+check "capture location not object ignored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":7}' --max-time 45)"
+check "capture location partial ignored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":55}}' --max-time 45)"
+check "capture nonsense location stored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":91,"lon":999,"heading":-30}}' --max-time 45)"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -a -s -GPSLatitude -GPSLongitude -GPSImgDirection "$SIM/sdcard/DCIM/100PHOTO/360_0008.JPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*91 deg' && ok "nonsense latitude stored verbatim" || bad "nonsense latitude ($G)"
+    echo "$G" | grep -q 'GPSLongitude.*999 deg' && ok "nonsense longitude stored verbatim" || bad "nonsense longitude ($G)"
+    echo "$G" | grep -q 'GPSImgDirection.*42949642' && ok "negative heading stored as raw unsigned rational" || bad "negative heading ($G)"
+fi
 check "capture raw+photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw+photo","quality":"fine"}' --max-time 45)"
-contains "raw+photo SRW" "$T/body" '360_0006.SRW'
-contains "raw+photo JPG" "$T/body" '360_0006.JPG'
+contains "raw+photo SRW" "$T/body" '360_0009.SRW'
+contains "raw+photo JPG" "$T/body" '360_0009.JPG'
 cp "$T/body" "$SIM/capture.json"
 check "capture raw 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw"}' --max-time 45)"
 contains "raw SRW" "$T/body" '"kind":"raw"'
 req GET /api/v1/files >/dev/null
-check "files newest first" '"path":"DCIM/100PHOTO/360_0007.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
+check "files newest first" '"path":"DCIM/100PHOTO/360_0010.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
 
 echo "== delete"
 check "delete 200" 200 "$(req DELETE /files/DCIM/100PHOTO/360_0004.JPG)"

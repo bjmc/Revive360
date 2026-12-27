@@ -275,51 +275,25 @@ typedef struct {
     int64_t utc_ms;
 } geotag_t;
 
-/* `location` object of a capture request (protocol §5.3): lat/lon required,
- * alt/heading/utc_ms optional. Returns 0 when absent or valid, -1 if invalid. */
-static int parse_location(const jobj_t *o, geotag_t *g)
+/* `location` object of a capture request (protocol §5.3). Values are stored
+ * verbatim: no range checking here. lat and lon both being numbers is what
+ * makes the capture geotagged; malformed types are treated as absent. */
+static void parse_location(const jobj_t *o, geotag_t *g)
 {
     jobj_t loc;
-    int rc = jobj_get_obj(o, "location", &loc);
-    int wrong = 0;
     double v;
 
     memset(g, 0, sizeof *g);
-    if (rc == 0)
-        return 0;
-    if (rc < 0)
-        return -1;
-    if (jobj_get_num(&loc, "lat", &v) != 1 || !(v >= -90.0 && v <= 90.0))
-        return -1;
-    g->has_lat = 1;
-    g->lat = v;
-    if (jobj_get_num(&loc, "lon", &v) != 1 || !(v >= -180.0 && v <= 180.0))
-        return -1;
-    g->has_lon = 1;
-    g->lon = v;
-    switch (jobj_get_num(&loc, "alt", &v)) {
-    case 0: break;
-    case 1: g->has_alt = 1; g->alt = v; break;
-    default: return -1;
+    if (jobj_get_obj(o, "location", &loc) != 1)
+        return;
+    if (jobj_get_num(&loc, "lat", &v) == 1 && jobj_get_num(&loc, "lon", &v) == 1) {
+        jobj_get_num(&loc, "lat", &g->lat);
+        jobj_get_num(&loc, "lon", &g->lon);
+        g->has_lat = g->has_lon = 1;
     }
-    switch (jobj_get_num(&loc, "heading", &v)) {
-    case 0: break;
-    case 1: g->has_heading = 1; g->heading = v; break;
-    default: return -1;
-    }
-    switch (jobj_get_num(&loc, "utc_ms", &v)) {
-    case 0: break;
-    case 1: if (v < 0) return -1; g->utc_ms = (int64_t)v; break;
-    default: return -1;
-    }
-    if (jobj_get_str(&loc, "datum", &wrong)) {
-        /* Only WGS-84 is defined today */
-    } else if (wrong) {
-        return -1;
-    }
-    if (g->has_alt && !(g->alt > -1000.0 && g->alt < 100000.0))
-        return -1;
-    return 0;
+    if (jobj_get_num(&loc, "alt", &v) == 1) { g->has_alt = 1; g->alt = v; }
+    if (jobj_get_num(&loc, "heading", &v) == 1) { g->has_heading = 1; g->heading = v; }
+    if (jobj_get_num(&loc, "utc_ms", &v) == 1) { g->utc_ms = (int64_t)v; }
 }
 
 void api_capture(req_t *r)
@@ -340,10 +314,7 @@ void api_capture(req_t *r)
         http_send_error(r, 400, "bad_request", "body is not a JSON object");
         return;
     }
-    if (parse_location(&o, &geo) < 0) {
-        http_send_error(r, 400, "bad_request", "invalid field: location");
-        return;
-    }
+    parse_location(&o, &geo);
     mode_s = jobj_get_str(&o, "mode", &wrong);
     if (!mode_s || wrong) {
         http_send_error(r, 400, "bad_request", "missing or invalid field: mode");
