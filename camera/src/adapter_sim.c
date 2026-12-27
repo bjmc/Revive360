@@ -7,6 +7,7 @@
  *   <dir>/sys/class/leds/led.0..4/          fake LEDs (brightness files)
  *   <dir>/run/                              lock files
  *   <dir>/SIM_CAPTURE_TIMEOUT               if present, captures produce nothing
+ *   <dir>/SIM_PHOTO_APP0                    captures put an APP0 before the EXIF APP1
  *
  * Edit the fake battery files while the server runs to exercise the app.
  * Captures synthesize real (tiny, decodable) JPEGs with an EXIF IFD1
@@ -109,7 +110,7 @@ static void ifd_entry(unsigned char *e, unsigned tag, unsigned type, uint32_t co
 }
 
 /* JPEG with an EXIF APP1 (IFD0 + IFD1 thumbnail) and COM padding. */
-static void fake_photo(sbuf_t *b, int shade, size_t pad)
+static void fake_photo(sbuf_t *b, int shade, size_t pad, int app0)
 {
     sbuf_t th, tiff;
     unsigned char hdr[68];
@@ -132,6 +133,12 @@ static void fake_photo(sbuf_t *b, int shade, size_t pad)
     sbuf_append(&tiff, th.buf, th.len);
 
     put16be(b, 0xFFD8);
+    if (app0) {
+        static const unsigned char jfif[14] = { 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
+        put16be(b, 0xFFE0);
+        put16be(b, 16);
+        sbuf_append(b, (const char *)jfif, sizeof jfif);
+    }
     put16be(b, 0xFFE1);
     put16be(b, (unsigned)(2 + 6 + tiff.len));
     sbuf_append(b, "Exif\0\0", 6);
@@ -264,9 +271,11 @@ static int sim_capture(adapter_t *a, int mode, const char *quality,
     }
     if (mode == MODE_PHOTO || mode == MODE_RAWPHOTO) {
         size_t pad = (quality && strcmp(quality, "norm") == 0) ? 256u << 10 : 768u << 10;
+        char marker[300];
+        snprintf(marker, sizeof marker, "%s/SIM_PHOTO_APP0", s->dir);
         snprintf(job->path[job->n], sizeof job->path[0], "%s/360_%04d.JPG", dir, num);
         sbuf_init(&job->data[job->n]);
-        fake_photo(&job->data[job->n], shade, pad);
+        fake_photo(&job->data[job->n], shade, pad, file_exists(marker));
         job->n++;
     }
     LOGI("sim: capture mode=%s quality=%s -> #%04d", mode_name(mode), quality ? quality : "-", num);
@@ -378,7 +387,7 @@ static void seed_file(const char *path, int photo, int shade)
         return;
     sbuf_init(&b);
     if (photo)
-        fake_photo(&b, shade, 128u << 10);
+        fake_photo(&b, shade, 128u << 10, 0);
     else
         fake_raw(&b, shade, 1u << 20);
     fp = fopen(path, "wb");

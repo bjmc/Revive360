@@ -10,10 +10,10 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationListenerCompat
 import com.simoneluconi.revive360.protocol.GeoLocation
 import kotlin.math.atan2
 
@@ -34,25 +34,29 @@ class LocationSource(context: Context) {
     private var declinationDeg: Float? = null
     private var active = false
 
-    private val locationListener = LocationListener { loc -> onLocation(loc) }
+    private val locationListener = object : LocationListenerCompat {
+        override fun onLocationChanged(loc: Location) = onLocation(loc)
+    }
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = event.values.copyOf()
         }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR && accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE)
+                rotation = null
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun start() {
         if (active) return
+        if (!hasLocationPermission()) return
         active = true
-        if (hasLocationPermission()) {
-            for (provider in providers()) {
-                runCatching { locationManager.requestLocationUpdates(provider, 1000L, 0f, locationListener, Looper.getMainLooper()) }
-            }
-            lastKnown()?.let { onLocation(it) }
+        for (provider in providers()) {
+            runCatching { locationManager.requestLocationUpdates(provider, 1000L, 0f, locationListener, Looper.getMainLooper()) }
         }
+        lastKnown()?.let { onLocation(it) }
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
             sensors.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI, 0)
         }
@@ -87,11 +91,10 @@ class LocationSource(context: Context) {
         )
     }
 
-    private fun fresh(): Location? {
-        val loc = location ?: return null
-        val now = System.currentTimeMillis()
-        if (now - loc.time > MAX_AGE_MS) return null
-        return loc
+    private fun fresh(loc: Location? = null): Location? {
+        val l = loc ?: location ?: return null
+        if (System.currentTimeMillis() - l.time > MAX_AGE_MS) return null
+        return l
     }
 
     /** Degrees clockwise from true north of the phone's rear camera, or null without a reliable compass. */
@@ -107,8 +110,9 @@ class LocationSource(context: Context) {
     }
 
     private fun onLocation(loc: Location) {
+        if (System.currentTimeMillis() - loc.time > MAX_AGE_MS) return
         val best = location
-        if (best == null || better(loc, best)) {
+        if (best == null || fresh(best) == null || better(loc, best)) {
             location = loc
             declinationDeg = GeomagneticField(
                 loc.latitude.toFloat(), loc.longitude.toFloat(),

@@ -195,6 +195,30 @@ contains "delete body" "$T/body" '{"deleted":"DCIM/100PHOTO/360_0004.JPG"}'
 check "delete again 404" 404 "$(req DELETE /files/DCIM/100PHOTO/360_0004.JPG)"
 check "delete dir 404" 404 "$(req DELETE /files/DCIM/100PHOTO)"
 
+echo "== geotag regressions"
+# #5: whitespace between key and value of the location object must still parse.
+check "capture spaced location 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location": {"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+SPACEDJPG="$SIM/sdcard/DCIM/100PHOTO/360_0011.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$SPACEDJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "spaced location tagged" || bad "spaced location tagged ($G)"
+fi
+# #9: the capture response's size/mtime must match the geotagged file on disk.
+check "capture size/mtime 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+MTIMEJPG="$SIM/sdcard/DCIM/100PHOTO/360_0012.JPG"
+contains "capture response size matches disk" "$T/body" "\"size\":$(stat -c %s "$MTIMEJPG")"
+contains "capture response mtime matches disk" "$T/body" "\"mtime\":$(stat -c %Y "$MTIMEJPG")"
+# #4: a JPEG with APP0 before the EXIF APP1 keeps the APP0 segment after the rewrite.
+touch "$SIM/SIM_PHOTO_APP0"
+check "capture app0 photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+APP0JPG="$SIM/sdcard/DCIM/100PHOTO/360_0013.JPG"
+rm -f "$SIM/SIM_PHOTO_APP0"
+check "app0 photo still starts SOI" "ffd8ffe0" "$(head -c 4 "$APP0JPG" | od -An -tx1 | tr -d ' \n')"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$APP0JPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "app0 photo tagged" || bad "app0 photo tagged ($G)"
+fi
+
 echo "== log"
 check "log 200" 200 "$(req GET '/api/v1/log?lines=5')"
 check "log 5 lines" 5 "$(wc -l < "$T/body" | tr -d ' ')"

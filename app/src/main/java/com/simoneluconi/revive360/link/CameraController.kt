@@ -203,8 +203,15 @@ class CameraController(
 
     // ---- lifecycle ----
 
+    private var geotagJob: Job? = null
+
     fun onForeground() {
         foreground = true
+        geotagJob = scope.launch {
+            settings.geotag.collect { on ->
+                if (on && foreground) location.start() else if (!on) location.stop()
+            }
+        }
         if (settings.geotag.value) location.start()
         releaseJob?.cancel()
         releaseJob = null
@@ -216,6 +223,8 @@ class CameraController(
     /** Lets the camera's Wi-Fi go shortly after the app leaves the screen, unless a download runs. */
     fun onBackground() {
         foreground = false
+        geotagJob?.cancel()
+        geotagJob = null
         location.stop()
         rejoinJob?.cancel()
         releaseJob?.cancel()

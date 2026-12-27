@@ -263,6 +263,7 @@ int jobj_parse(const char *text, size_t len, jobj_t *out)
         j.p++;
         sval[0] = 0;
         {
+            ws(&j);
             const char *vstart = j.p;
             t = parse_value(&j, sval, sizeof sval, &num);
             if (t < 0)

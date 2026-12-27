@@ -412,12 +412,12 @@ void api_capture(req_t *r)
 
     ok = wait_new_files(&before, &t, mode, CAPTURE_TIMEOUT_MS);
     ns_free(&before);
-    g_srv.busy = 0;
-    if (g_lock_fd >= 0)
-        flock(g_lock_fd, LOCK_UN);
-    pthread_mutex_unlock(&g_cap_mu);
 
     if (!ok) {
+        g_srv.busy = 0;
+        if (g_lock_fd >= 0)
+            flock(g_lock_fd, LOCK_UN);
+        pthread_mutex_unlock(&g_cap_mu);
         LOGW("capture: timeout after %d ms (%d new file(s) seen)", CAPTURE_TIMEOUT_MS, t.n);
         http_send_error(r, 504, "capture_timeout",
                         "no complete file after %d s (%d new file(s) seen)", CAPTURE_TIMEOUT_MS / 1000, t.n);
@@ -425,20 +425,32 @@ void api_capture(req_t *r)
     }
     LOGI("capture: done in %lld ms, %d file(s)", (long long)(now_ms_mono() - t0), t.n);
 
+    /* The rewrite is part of the capture: stays under the lock, so a delete can't race it. */
     if (geo.has_lat && geo.has_lon) {
         for (int i = 0; i < t.n; i++) {
             char abs[1200];
+            struct stat st;
             if (strcmp(file_kind(t.f[i].rel), "photo") != 0)
                 continue;
             if (path_resolve(t.f[i].rel, abs, sizeof abs) < 0)
                 continue;
             if (exif_gps_write(abs, geo.lat, geo.lon, geo.has_alt, geo.alt,
-                               geo.has_heading, geo.heading, geo.utc_ms) == 0)
+                               geo.has_heading, geo.heading, geo.utc_ms) == 0) {
                 LOGI("capture: geotagged %s", t.f[i].rel);
-            else
+                if (stat(abs, &st) == 0) {
+                    t.f[i].size = (int64_t)st.st_size;
+                    t.f[i].mtime = (int64_t)st.st_mtime;
+                }
+            } else {
                 LOGW("capture: cannot geotag %s", t.f[i].rel);
+            }
         }
     }
+
+    g_srv.busy = 0;
+    if (g_lock_fd >= 0)
+        flock(g_lock_fd, LOCK_UN);
+    pthread_mutex_unlock(&g_cap_mu);
 
     sbuf_init(&b);
     sbuf_puts(&b, "{\"files\":");

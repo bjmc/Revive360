@@ -94,20 +94,29 @@ static struct {
     ExifEntry *(*content_get_entry)(ExifContent *, int);
     void (*content_add_entry)(ExifContent *, ExifEntry *);
     ExifEntry *(*entry_new)(void);
+    void (*entry_unref)(ExifEntry *);
     void (*entry_initialize)(ExifEntry *, int);
     void (*set_rational)(unsigned char *, int, ExifRational);
 } ex;
 
 #define LOAD(sym, field) do { ex.field = dlsym(ex.h, sym); if (!ex.field) goto fail; } while (0)
 
+static pthread_mutex_t ex_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static int exif_load(void)
 {
-    if (ex.tried)
-        return ex.h ? 0 : -1;
-    ex.tried = 1;
+    pthread_mutex_lock(&ex_mu);
+    if (ex.tried) {
+        int rc = ex.h ? 0 : -1;
+        pthread_mutex_unlock(&ex_mu);
+        return rc;
+    }
     ex.h = dlopen("libexif.so.12", RTLD_NOW | RTLD_LOCAL);
-    if (!ex.h)
+    if (!ex.h) {
+        ex.tried = 1;
+        pthread_mutex_unlock(&ex_mu);
         return -1;
+    }
     LOAD("exif_data_new_from_data", data_new_from_data);
     LOAD("exif_data_save_data", data_save_data);
     LOAD("exif_data_free", data_free);
@@ -116,12 +125,17 @@ static int exif_load(void)
     LOAD("exif_content_get_entry", content_get_entry);
     LOAD("exif_content_add_entry", content_add_entry);
     LOAD("exif_entry_new", entry_new);
+    LOAD("exif_entry_unref", entry_unref);
     LOAD("exif_entry_initialize", entry_initialize);
     LOAD("exif_set_rational", set_rational);
+    ex.tried = 1;
+    pthread_mutex_unlock(&ex_mu);
     return 0;
 fail:
     dlclose(ex.h);
     ex.h = NULL;
+    ex.tried = 1;
+    pthread_mutex_unlock(&ex_mu);
     return -1;
 }
 
@@ -162,8 +176,9 @@ static ExifEntry *gps_entry(ExifData *d, int tag)
         if (!e)
             return NULL;
         e->tag = tag;
-        ex.content_add_entry(gps, e);
+        ex.content_add_entry(gps, e);       /* takes its own reference */
         ex.entry_initialize(e, tag);        /* sets the tag's fields; may leave data NULL */
+        ex.entry_unref(e);
     }
     if (!e->data || e->size < size) {
         unsigned char *nd = realloc(e->data, size);
@@ -309,7 +324,7 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
     }
 
     {
-        time_t sec = utc_ms > 0 ? (time_t)(utc_ms / 1000) : time(NULL);
+        time_t sec = utc_ms > 0 ? (time_t)(utc_ms / 1000) : (time_t)clock_to_utc(time(NULL));
         struct tm tm;
         char ds[24];
         gmtime_r(&sec, &tm);
@@ -352,7 +367,7 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
         snprintf(tmp, sizeof tmp, "%s.g360tmp", path);
         fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         if (fd < 0) { free(seg); goto out; }
-        if (write(fd, jpeg, 2) != 2 ||
+        if ((seg_start && write(fd, jpeg, seg_start) != (ssize_t)seg_start) ||
             write(fd, seg, segen) != (ssize_t)segen) {
             close(fd); unlink(tmp); free(seg); goto out;
         }
