@@ -35,7 +35,11 @@ typedef struct { ExifLong numerator; ExifLong denominator; } ExifRational;
 
 enum { EXIF_IFD_0 = 0, EXIF_IFD_1, EXIF_IFD_EXIF, EXIF_IFD_GPS, EXIF_IFD_INTEROPERABILITY, EXIF_IFD_COUNT };
 enum { EXIF_BYTE_ORDER_MOTOROLA = 0, EXIF_BYTE_ORDER_INTEL = 1 };
-enum { EXIF_DATA_OPTION_DONT_CHANGE_MAKER_NOTE = 1 << 2 };
+enum {
+    EXIF_DATA_OPTION_IGNORE_UNKNOWN_TAGS = 1 << 0,
+    EXIF_DATA_OPTION_FOLLOW_SPECIFICATION = 1 << 1,
+    EXIF_DATA_OPTION_DONT_CHANGE_MAKER_NOTE = 1 << 2
+};
 
 typedef struct _ExifData ExifData;
 typedef struct _ExifContent ExifContent;
@@ -86,10 +90,12 @@ enum {
 static struct {
     int tried;
     void *h;
-    ExifData *(*data_new_from_data)(const unsigned char *, unsigned int);
+    ExifData *(*data_new)(void);
+    void (*data_load_data)(ExifData *, const unsigned char *, unsigned int);
     void (*data_save_data)(ExifData *, unsigned char **, unsigned int *);
     void (*data_free)(ExifData *);
     void (*data_set_option)(ExifData *, int);
+    void (*data_unset_option)(ExifData *, int);
     int (*data_get_byte_order)(ExifData *);
     ExifEntry *(*content_get_entry)(ExifContent *, int);
     void (*content_add_entry)(ExifContent *, ExifEntry *);
@@ -117,10 +123,12 @@ static int exif_load(void)
         pthread_mutex_unlock(&ex_mu);
         return -1;
     }
-    LOAD("exif_data_new_from_data", data_new_from_data);
+    LOAD("exif_data_new", data_new);
+    LOAD("exif_data_load_data", data_load_data);
     LOAD("exif_data_save_data", data_save_data);
     LOAD("exif_data_free", data_free);
     LOAD("exif_data_set_option", data_set_option);
+    LOAD("exif_data_unset_option", data_unset_option);
     LOAD("exif_data_get_byte_order", data_get_byte_order);
     LOAD("exif_content_get_entry", content_get_entry);
     LOAD("exif_content_add_entry", content_add_entry);
@@ -281,11 +289,17 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
     if (!have_exif)
         goto out;
 
-    /* Parse the existing metadata (all IFDs, MakerNote, thumbnail) from the APP1 payload. */
-    d = ex.data_new_from_data(tiff, tiff_len);
+    /* Parse the existing metadata (all IFDs, MakerNote, thumbnail) from the APP1 payload. The
+     * defaults would drop unknown tags and "fix" the tags to the spec while loading; both are
+     * turned off, and the MakerNote option set, before the payload is read so nothing the camera
+     * wrote is altered. */
+    d = ex.data_new();
     if (!d)
         goto out;
+    ex.data_unset_option(d, EXIF_DATA_OPTION_IGNORE_UNKNOWN_TAGS);
+    ex.data_unset_option(d, EXIF_DATA_OPTION_FOLLOW_SPECIFICATION);
     ex.data_set_option(d, EXIF_DATA_OPTION_DONT_CHANGE_MAKER_NOTE);
+    ex.data_load_data(d, tiff, tiff_len);
     byte_order = ex.data_get_byte_order(d);
 
     if (set_ascii(d, GPS_VERSION_ID, "\x02\x02\x00\x00", 4) < 0)
@@ -316,10 +330,23 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
             goto out;
     }
 
-    if (has_heading) {
+    if (has_heading && heading == heading && heading > -1e9 && heading < 1e9) {
+        double h = heading;
+        ExifLong centi;
+        /* Normalise to 0..<360: the float-to-unsigned cast of a negative value is undefined. */
+        if (h < 0 || h >= 360.0) {
+            h -= 360.0 * (double)(long long)(h / 360.0);
+            if (h < 0)
+                h += 360.0;
+            if (h >= 360.0)
+                h -= 360.0;
+        }
+        centi = (ExifLong)(h * 100.0 + 0.5);
+        if (centi >= 36000)
+            centi = 0;                      /* 359.999 rounded up to 360.00 */
         if (set_ascii(d, GPS_IMG_DIRECTION_REF, "T", 2) < 0)
             goto out;
-        if (set_rational(d, GPS_IMG_DIRECTION, (ExifLong)(heading * 100.0 + 0.5), 100) < 0)
+        if (set_rational(d, GPS_IMG_DIRECTION, centi, 100) < 0)
             goto out;
     }
 

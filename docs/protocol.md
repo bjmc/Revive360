@@ -274,7 +274,8 @@ Request:
 - The server stores the numbers as sent: it does not range-check them and does not reject `location`
   (a wrong-typed `location`, or one missing `lat`/`lon`, is treated as absent and the capture proceeds
   untagged). Clients should send valid WGS-84 values; values are stored as unsigned EXIF rationals, so a
-  negative number is not representable and should be normalised by the client (`heading` 0…<360).
+  negative number is not representable. `heading` is normalised into 0…<360 before writing (a negative
+  heading becomes its positive equivalent).
 
 Semantics:
 - **Synchronous.** The server triggers the capture and responds once the new file(s) are complete

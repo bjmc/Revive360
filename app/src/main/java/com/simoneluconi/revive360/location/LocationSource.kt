@@ -33,6 +33,7 @@ class LocationSource(context: Context) {
     @Volatile
     private var declinationDeg: Float? = null
     private var active = false
+    private val subscribed = mutableSetOf<String>()
 
     private val locationListener = object : LocationListenerCompat {
         override fun onLocationChanged(loc: Location) = onLocation(loc)
@@ -40,7 +41,8 @@ class LocationSource(context: Context) {
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = event.values.copyOf()
+            if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+            rotation = if (event.accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE) null else event.values.copyOf()
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
             if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR && accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE)
@@ -50,21 +52,41 @@ class LocationSource(context: Context) {
 
     @SuppressLint("MissingPermission")
     fun start() {
-        if (active) return
         if (!hasLocationPermission()) return
-        active = true
-        for (provider in providers()) {
-            runCatching { locationManager.requestLocationUpdates(provider, 1000L, 0f, locationListener, Looper.getMainLooper()) }
+        if (active) {
+            subscribe()                    /* retry providers that were unavailable */
+            return
         }
+        active = true
+        subscribe()
         lastKnown()?.let { onLocation(it) }
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
             sensors.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI, 0)
         }
     }
 
+    private fun wantedProviders(): List<String> {
+        val fine = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return if (fine) listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+               else listOf(LocationManager.NETWORK_PROVIDER)
+    }
+
+    private fun subscribe() {
+        /* Requested even while Location is off: the listener stays registered and updates begin
+         * when the user turns it on, without geotagging having to be restarted. */
+        for (provider in wantedProviders()) {
+            if (provider in subscribed) continue
+            if (runCatching {
+                    locationManager.requestLocationUpdates(provider, 1000L, 0f, locationListener, Looper.getMainLooper())
+                }.isSuccess)
+                subscribed += provider
+        }
+    }
+
     fun stop() {
         if (!active) return
         active = false
+        subscribed.clear()
         runCatching { locationManager.removeUpdates(locationListener) }
         sensors.unregisterListener(sensorListener)
     }
@@ -121,10 +143,17 @@ class LocationSource(context: Context) {
         }
     }
 
-    /** Lower reported accuracy wins; a newer fix wins a tie. */
+    /**
+     * A fix notably more accurate wins, and a newer fix wins a tie. A much newer usable fix also
+     * wins, so a 50 s old GPS fix is not kept while the phone has moved on, but only if its
+     * accuracy is not far worse: a coarse network fix must not displace a recent GPS one.
+     */
     private fun better(candidate: Location, current: Location): Boolean {
         val ca = if (candidate.hasAccuracy()) candidate.accuracy else Float.MAX_VALUE
         val oa = if (current.hasAccuracy()) current.accuracy else Float.MAX_VALUE
+        if (candidate.time - current.time > STALE_FIX_MS && ca <= MAX_ACCURACY_M &&
+            (oa == Float.MAX_VALUE || ca <= oa * ACCURACY_DEGRADE))
+            return true
         return ca < oa - ACCURACY_TIE_M || (kotlin.math.abs(ca - oa) <= ACCURACY_TIE_M && candidate.time > current.time)
     }
 
@@ -154,6 +183,10 @@ class LocationSource(context: Context) {
 
     private companion object {
         const val MAX_AGE_MS = 60_000L
+        /** A fix this much older than a new one loses to a newer usable one. */
+        const val STALE_FIX_MS = 15_000L
+        /** How much worse a newer fix may be and still replace an old one. */
+        const val ACCURACY_DEGRADE = 3f
         /** Coarser than this (metres, 68% radius) is not a position worth writing into a photo. */
         const val MAX_ACCURACY_M = 100f
         const val ACCURACY_TIE_M = 5f

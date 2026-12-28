@@ -15,11 +15,8 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error 'Docker daemon not reachable: start Docker Desktop and retry.'
     exit 1
 }
-docker image inspect $image *> $null
-if ($LASTEXITCODE -ne 0) {
-    docker build -t $image (Join-Path $here 'docker')
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
+docker build -t $image (Join-Path $here 'docker')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $targets = @('all')
 if ($Smoke) { $targets = @('all', 'smoke') }

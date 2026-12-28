@@ -48,7 +48,8 @@ powershell -ExecutionPolicy Bypass -File camera\build.ps1          # build
 powershell -ExecutionPolicy Bypass -File camera\build.ps1 -Smoke   # build + sim smoke test
 ```
 
-(or `sh camera/build.sh [smoke]` from bash). The first run builds the `g360r-build:1` image.
+(or `sh camera/build.sh [smoke]` from bash). Each run re-checks the `g360r-build:1` image (Docker's
+layer cache makes an unchanged Dockerfile a no-op).
 
 Outputs in `camera/out/`:
 

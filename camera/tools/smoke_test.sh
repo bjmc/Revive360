@@ -178,7 +178,7 @@ if command -v exiftool >/dev/null 2>&1; then
     G=$(exiftool -G1 -a -s -GPSLatitude -GPSLongitude -GPSImgDirection "$SIM/sdcard/DCIM/100PHOTO/360_0008.JPG" 2>/dev/null)
     echo "$G" | grep -q 'GPSLatitude.*91 deg' && ok "nonsense latitude stored verbatim" || bad "nonsense latitude ($G)"
     echo "$G" | grep -q 'GPSLongitude.*999 deg' && ok "nonsense longitude stored verbatim" || bad "nonsense longitude ($G)"
-    echo "$G" | grep -q 'GPSImgDirection.*42949642' && ok "negative heading stored as raw unsigned rational" || bad "negative heading ($G)"
+    echo "$G" | grep -q 'GPSImgDirection.*330' && ok "negative heading normalised to 0..<360" || bad "negative heading ($G)"
 fi
 check "capture raw+photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw+photo","quality":"fine"}' --max-time 45)"
 contains "raw+photo SRW" "$T/body" '360_0009.SRW'
@@ -217,6 +217,13 @@ check "app0 photo still starts SOI" "ffd8ffe0" "$(head -c 4 "$APP0JPG" | od -An 
 if command -v exiftool >/dev/null 2>&1; then
     G=$(exiftool -G1 -s -GPSLatitude "$APP0JPG" 2>/dev/null)
     echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "app0 photo tagged" || bad "app0 photo tagged ($G)"
+fi
+# #7: heading is normalised into 0..<360 before the integer cast (no negative/overflow cast).
+check "capture wrap heading 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987,"heading":359.999}}' --max-time 45)"
+WRAPJPG="$SIM/sdcard/DCIM/100PHOTO/360_0014.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSImgDirection "$WRAPJPG" 2>/dev/null)
+    echo "$G" | grep -qE 'GPSImgDirection.*(0|359)' && ok "wrap heading in 0..<360" || bad "wrap heading ($G)"
 fi
 
 echo "== log"

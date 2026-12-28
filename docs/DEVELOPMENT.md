@@ -33,7 +33,7 @@ Camera side:
   named after their photo in `DCIM/RAW/` ([firmware/14_raw_capture.md](firmware/14_raw_capture.md)).
 - A firmware overlay that only **adds** files to the stock firmware (nothing stock is changed or
   removed), and an SD-card configuration that switches it on.
-- A simulator adapter and 139 smoke tests, so the controller and the app can be developed without
+- A simulator adapter and 163 smoke tests, so the controller and the app can be developed without
   a camera.
 
 ## Supported cameras, in detail
@@ -133,6 +133,7 @@ camera/
 docs/
   INSTALL.md        step-by-step install guide (firmware, SD card, app)
   protocol.md       phone <-> camera protocol (v1)
+  geotagging.md     how the phone's position and heading get into the JPEG
   00_overview.md    analysis overview and design decisions
   firmware/         camera-side reverse-engineering notes
   app/              notes on the stock phone app's protocols

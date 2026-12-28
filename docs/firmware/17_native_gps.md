@@ -108,4 +108,4 @@ Do not use the native path for precise geotagging:
 
 The controller's own writer (`camera/src/exif_gps.c`, libexif on the card after capture) covers
 both launch modes, keeps full `double` precision, and writes altitude, heading and a correct
-`GPSTimeStamp` / `WGS-84`.
+`GPSTimeStamp` / `WGS-84`; see [../geotagging.md](../geotagging.md) for how that is implemented.

@@ -16,9 +16,7 @@ if ! docker info >/dev/null 2>&1; then
     echo "Docker daemon not reachable: start Docker Desktop and retry." >&2
     exit 1
 fi
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    docker build -t "$IMAGE" "$HERE/docker"
-fi
+docker build -t "$IMAGE" "$HERE/docker"
 
 TARGET=${1:-all}
 case "$TARGET" in
