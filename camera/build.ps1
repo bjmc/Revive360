@@ -1,4 +1,4 @@
-# Build g360rd for the camera (ARM EABI5, static) and the host (sim), assemble
+# Build g360rd for the camera (ARM EABI5, camera glibc 2.13 sysroot) and the host (sim), assemble
 # camera\out\sd\, verify the ARM binary. Runs the toolchain in Docker.
 #
 #   powershell -ExecutionPolicy Bypass -File camera\build.ps1          # build

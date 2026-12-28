@@ -4,8 +4,9 @@
  *
  * The TIFF/IFD work is done by the camera's own libexif.so.12 (present in the
  * stock rootfs on both Gear 360 models; the firmware is frozen). It is opened
- * at run time with dlopen so g360rd stays a static binary and the same code
- * runs in the host sim build against the host's libexif.so.12.
+ * at run time with dlopen, so the host sim build uses the host's libexif.so.12
+ * and the camera binary uses the stock rootfs's (g360rd is linked against the
+ * camera's glibc, so the dlopen matches; camera/Makefile).
  *
  * libexif has no whole-JPEG save, so the JPEG marker scan and APP1 splice
  * stay here. The file is rewritten by copying it to a temporary sibling and

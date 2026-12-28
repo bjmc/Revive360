@@ -46,8 +46,8 @@ capture still returns it.
 
 ### libexif without headers
 
-`exif_gps.c` does not link libexif (the binary is static): it `dlopen("libexif.so.12")`s the stock
-rootfs's library at run time (host sim build loads the host's `libexif12`, same SONAME 12). The few
+`exif_gps.c` does not link libexif: it `dlopen("libexif.so.12")`s the stock rootfs's library at run
+time (host sim build loads the host's `libexif12`, same SONAME 12). The few
 structs used have the stable public ABI declared locally. The first `exif_load` is serialised by a
 mutex and only publishes success once every symbol is resolved. The entry dance: `exif_entry_new`,
 `exif_content_add_entry` (takes its own reference), `exif_entry_initialize`, then
@@ -61,13 +61,16 @@ libexif has no JPEG file API — only IFD/TIFF data. `exif_data_load_data` takes
 including the `Exif\0\0` prefix (needed for the thumbnail), and `exif_data_save_data` returns the
 same form. Everything about the JPEG container stays in `exif_gps.c`.
 
-**Known risk (open):** `g360rd` is built `-static`, so its `dlopen` uses the toolchain's embedded
-glibc (Bookworm 2.36), while the library it loads comes from the camera's glibc 2.13 rootfs. A
-static binary loading a glibc-2.13 `.so` aborts inside `_dl_call_libc_early_init` — reproduced
-with a minimal static ARM binary under qemu against the camera's `libexif.so.12.3.3` + glibc 2.13
-`libc.so.6`/`libm.so.6`. The host sim build is unaffected (host glibc matches). To be confirmed on
-camera hardware; if it fails, link libexif statically into `g360rd` (armel `libexif.a`) or move
-the writer into a helper linked against the camera sysroot (like `g360r-ble`).
+**`dlopen` vs glibc (solved):** a *static* `g360rd` would carry the toolchain's embedded glibc
+(Bookworm 2.36), and `dlopen`ing the camera's glibc-2.13 `libexif.so.12` from it aborts inside
+`_dl_call_libc_early_init` (reproduced under qemu). `g360rd` is therefore linked dynamically
+against the camera's own `libc.so.6` and friends from the sysroot (`camera/Makefile`: `-nostdlib
+-nostartfiles` + `camera/start.S`, `-Wl,--dynamic-linker=/lib/ld-linux.so.3`; compat
+`stat64`/`fcntl64` wrappers in `camera/compat_glibc213.c` map the newer headers' calls to the
+camera libc's `__xstat64`/`__fxstat64`/`__lxstat64`/`__fcntl`). The binary needs only
+`GLIBC_2.4`/`2.7`/`2.10`, so the camera's 2.13 loader satisfies it, and the loaded libexif sees
+the same glibc. The sim smoke test (163 checks) passes with the ARM `g360rd` under qemu, linked
+against the camera's glibc 2.13 rootfs and loading its `libexif.so.12.3.3`.
 
 ### Tags written
 

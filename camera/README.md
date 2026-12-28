@@ -1,6 +1,7 @@
 # camera/ — Revive360 camera-side controller
 
-`g360rd` is a small static ARM binary that runs on the camera as root, started from the SD
+`g360rd` is a small ARM binary, dynamically linked against the camera's glibc 2.13, that runs on
+the camera as root, started from the SD
 card through the factory hook (`info.tg` → `cmd.tg` → `shell script`). It implements
 [docs/protocol.md](../docs/protocol.md) v1: info, status, capture, settings (with `raw`, the
 sensor data of each lens: [docs/firmware/14](../docs/firmware/14_raw_capture.md)), file list,
@@ -14,6 +15,8 @@ camera/
   build.ps1 / build.sh      one-command build (Docker toolchain)
   Makefile                  used inside the container
   docker/Dockerfile         Debian bookworm + gcc-arm-linux-gnueabi + host gcc + curl
+  start.S                   ARM entry point shared by g360rd and the Bluetooth helper
+  compat_glibc213.c         stat64/fcntl64 wrappers the camera's glibc 2.13 lacks
   src/                      C sources (libc + pthreads; exif_gps.c dlopens the camera's libexif.so.12)
     main.c                  subcommands (serve, detect, ledtest, thumb, net helpers)
     http.c api.c            HTTP/1.1 subset, routing, info, log
@@ -39,7 +42,8 @@ Host build dependencies (dev only, for the sim smoke test):
 
 - `libexif12` (runtime; `exif_gps.c` dlopens `libexif.so.12` at run time — no headers or `-lexif`
   needed to compile. The sim smoke test loads the host's; on the camera the stock rootfs provides
-  its own, SONAME 12, 0.6.21 era). The build Docker image installs it.
+  its own, SONAME 12, 0.6.21 era, and the camera binary is linked against that rootfs's glibc so
+  the dlopen matches). The build Docker image installs it.
 
 Docker Desktop must be running. From the repository root:
 
@@ -55,11 +59,17 @@ Outputs in `camera/out/`:
 
 | File          | What                                                                                                                                                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `g360rd`      | camera binary: `ELF 32-bit LSB executable, ARM, EABI5, statically linked, for GNU/Linux 3.2.0` (the camera runs 3.5.0). Static, so it does not depend on the camera's glibc 2.13 and also suits APE4/R210. |
+| `g360rd`      | camera binary: `ELF 32-bit LSB executable, ARM, EABI5, dynamically linked, interpreter /lib/ld-linux.so.3`. Linked against the camera's own glibc 2.13 (the sysroot's `libc.so.6` and friends), needs symbol versions ≤ `GLIBC_2.10`, and `dlopen`s the camera's `libexif.so.12` with a matching glibc. |
 | `g360rd-host` | x86-64 build for sim mode and the smoke test                                                                                                                                                               |
 | `sd/`         | ready-to-copy SD tree                                                                                                                                                                                      |
 
-The build ends with `make check` (file/readelf: EABI5, ARM, no interpreter, ABI tag 3.2.0).
+The build ends with `make check` (file/readelf: EABI5, ARM, interpreter `/lib/ld-linux.so.3`,
+NEEDED libs, ABI tag 3.2.0) and prints the glibc symbol versions the binary needs.
+
+`g360rd`, like the shim, plugin and Bluetooth helper, links against the camera libraries in
+`camera/.toolchain/<aqk1|arb2>/sysroot` (from the stock firmware, `camera/tools/make_sysroot.sh`;
+`SYSROOT=.toolchain/<name>/sysroot`, default `aqk1`). Use `G360R_SYSROOT=arb2/sysroot` for the
+R210. The build fails if the sysroot's `lib/libc.so.6` is missing.
 
 ## Sim mode (no camera)
 

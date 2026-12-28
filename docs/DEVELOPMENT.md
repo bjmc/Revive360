@@ -25,7 +25,8 @@ Android app (Kotlin, Jetpack Compose, Android 10+):
 
 Camera side:
 
-- `g360rd`, a static ARM controller (C, libc + pthreads only) that serves the protocol, brings up
+- `g360rd`, an ARM controller (C, libc + pthreads only, linked dynamically against the camera's
+  glibc 2.13) that serves the protocol, brings up
   the softAP, drives the LEDs and lists/serves/deletes files.
 - An `LD_PRELOAD` shim and a plugin loaded into Samsung's stock camera app, so that capture,
   recording and settings go through the camera's own code instead of poking the hardware.

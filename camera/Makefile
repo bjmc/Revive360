@@ -1,6 +1,6 @@
 # g360rd build (runs inside the g360r-build Docker image, see build.ps1 / build.sh).
 #
-#   make            -> out/g360rd        ARM EABI5 static (camera)
+#   make            -> out/g360rd        ARM EABI5, dynamic on the camera's glibc 2.13
 #                      out/g360rd-host   x86-64 (sim/smoke test)
 #                      out/sd/           ready-to-copy SD card tree
 #   make check      -> verify the ARM binary (file/readelf)
@@ -10,6 +10,7 @@ CROSS   ?= arm-linux-gnueabi-
 CC_ARM  ?= $(CROSS)gcc
 CC_HOST ?= gcc
 STRIP_ARM ?= $(CROSS)strip
+SYSROOT ?= .toolchain/aqk1/sysroot
 
 SRCS := $(wildcard src/*.c)
 HDRS := $(wildcard src/*.h)
@@ -17,13 +18,20 @@ HDRS := $(wildcard src/*.h)
 # _FILE_OFFSET_BITS=64: SD files (videos) can exceed 2 GiB on this 32-bit target.
 CFLAGS_COMMON := -std=gnu99 -Os -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation \
                  -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -pthread
-# Static: no dependency on the camera's glibc 2.13 (the toolchain's static
-# glibc requires kernel >= 3.2; the camera runs 3.5.0). Debian armel targets
-# ARMv5TE+ with the soft-float calling convention, which runs on the armv7l
-# SoC and is self-contained when linked statically.
-CFLAGS_ARM  := $(CFLAGS_COMMON) -static -ffunction-sections -fdata-sections
-LDFLAGS_ARM := -static -Wl,--gc-sections -pthread -ldl
+# Linked against the camera's own glibc 2.13 (SYSROOT/lib, extracted from the
+# stock rootfs) so the dlopen of its libexif.so.12 matches: a static binary's
+# embedded glibc aborts loading a 2.13 library. start.S is glibc's crt1 without
+# init/fini (our toolchain's crt1 wants newer symbols); compat_glibc213.c is
+# the stat64/fcntl64 shim the newer headers need under _FILE_OFFSET_BITS=64.
+CFLAGS_ARM  := $(CFLAGS_COMMON) -ffunction-sections -fdata-sections \
+               -fno-stack-protector -U_FORTIFY_SOURCE
+LDFLAGS_ARM := -no-pie -nostdlib -nostartfiles -Wl,--gc-sections \
+               -Wl,--dynamic-linker=/lib/ld-linux.so.3 -Wl,-rpath-link=$(SYSROOT)/lib -Wl,--no-undefined \
+               $(SYSROOT)/lib/libc.so.6 $(SYSROOT)/lib/libdl.so.2 $(SYSROOT)/lib/libpthread.so.0 \
+               $(SYSROOT)/lib/librt.so.1 $(SYSROOT)/lib/libm.so.6 $(SYSROOT)/lib/ld-linux.so.3 -lgcc
 CFLAGS_HOST := $(CFLAGS_COMMON) -g -O1
+
+ARM_SRCS := start.S compat_glibc213.c
 
 OUT := out
 
@@ -31,10 +39,11 @@ OUT := out
 
 all: $(OUT)/g360rd $(OUT)/g360rd-host sd check
 
-$(OUT)/g360rd: $(SRCS) $(HDRS)
+$(OUT)/g360rd: $(SRCS) $(HDRS) $(ARM_SRCS) $(SYSROOT)/lib/libc.so.6
 	@mkdir -p $(OUT)
-	$(CC_ARM) $(CFLAGS_ARM) -o $@ $(SRCS) $(LDFLAGS_ARM)
+	$(CC_ARM) $(CFLAGS_ARM) -o $@ $(ARM_SRCS) $(SRCS) $(LDFLAGS_ARM)
 	$(STRIP_ARM) $@
+	@$(CROSS)readelf -V $@ | grep -oE "GLIBC_[0-9.]+" | sort -uV | tr '\n' ' '; echo "<- glibc versions needed (camera has 2.13)"
 
 $(OUT)/g360rd-host: $(SRCS) $(HDRS)
 	@mkdir -p $(OUT)
@@ -56,8 +65,8 @@ check: $(OUT)/g360rd
 	@$(CROSS)readelf -h $(OUT)/g360rd | grep -E 'Class|Machine|Flags|Type'
 	@echo "--- ABI tag / interpreter / dynamic section"
 	@$(CROSS)readelf -n $(OUT)/g360rd | grep -A1 'ABI' || true
-	@$(CROSS)readelf -l $(OUT)/g360rd | grep -i interpreter || echo "no interpreter (static)"
-	@$(CROSS)readelf -d $(OUT)/g360rd 2>&1 | head -3
+	@$(CROSS)readelf -l $(OUT)/g360rd | grep -i interpreter || echo "no interpreter"
+	@$(CROSS)readelf -d $(OUT)/g360rd | grep -E 'NEEDED|RPATH|RUNPATH'
 	@ls -l $(OUT)/g360rd
 
 smoke: $(OUT)/g360rd-host
@@ -70,7 +79,6 @@ clean:
 # Linked against the camera's own glibc 2.13 (extracted to SYSROOT from the
 # stock rootfs, see fw/README.md), so it only needs symbol versions the camera
 # has; every camera library is looked up with dlsym at run time.
-SYSROOT ?= .toolchain/aqk1/sysroot
 shim: $(OUT)/libg360r_shim.so
 $(OUT)/libg360r_shim.so: shim/g360r_shim.c
 	@mkdir -p $(OUT)
@@ -101,12 +109,13 @@ $(OUT)/libg360r_plugin_r210.so: shim/g360r_plugin_r210.c
 
 # g360r-ble: the Bluetooth LE side (ble/g360r_ble.c), a dynamic program on the
 # camera's own glibc 2.13 and GLib 2.32 (SYSROOT, with /usr/lib's GLib family);
-# its own entry point (ble/start.S): our toolchain's crt1 wants a newer glibc.
+# its own entry point (start.S, shared with g360rd): our toolchain's crt1 wants a
+# newer glibc.
 ble: $(OUT)/g360r-ble
-$(OUT)/g360r-ble: ble/g360r_ble.c ble/start.S ble/glib_min.h
+$(OUT)/g360r-ble: ble/g360r_ble.c start.S ble/glib_min.h
 	@mkdir -p $(OUT)
 	$(CC_ARM) -O2 -Wall -Wextra -fno-stack-protector -U_FORTIFY_SOURCE -no-pie -nostdlib -nostartfiles \
-		-o $@ ble/start.S ble/g360r_ble.c -Wl,--dynamic-linker=/lib/ld-linux.so.3 -Wl,--no-undefined \
+		-o $@ start.S ble/g360r_ble.c -Wl,--dynamic-linker=/lib/ld-linux.so.3 -Wl,--no-undefined \
 		-Wl,-rpath-link=$(SYSROOT)/lib:$(SYSROOT)/usr/lib \
 		$(SYSROOT)/usr/lib/libgio-2.0.so.0 $(SYSROOT)/usr/lib/libgobject-2.0.so.0 $(SYSROOT)/usr/lib/libglib-2.0.so.0 \
 		$(SYSROOT)/lib/libc.so.6 $(SYSROOT)/lib/ld-linux.so.3 -lgcc
