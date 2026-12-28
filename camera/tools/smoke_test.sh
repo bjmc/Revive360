@@ -7,6 +7,11 @@
 # Exit status 0 = all checks passed. Prints a PASS/FAIL line per check.
 BIN=${1:-out/g360rd-host}
 PORT=${2:-18360}
+# Run the server under the exFAT rename shim (out/exfat_rename.so) when it is
+# built: a rename over an existing file must not be relied on to replace it
+# (the camera's card left two entries per name; see tools/exfat_rename_shim.c).
+SHIM=$(dirname "$BIN")/exfat_rename.so
+[ -f "$SHIM" ] || SHIM=
 SIM=$(mktemp -d /tmp/g360r-sim.XXXXXX)
 B="http://127.0.0.1:$PORT"
 T="$SIM/t"
@@ -27,7 +32,7 @@ req() {
 }
 hdr() { grep -i "^$1:" "$T/hdr" | head -n 1 | cut -d' ' -f2- | tr -d '\r'; }
 
-"$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
+LD_PRELOAD=$SHIM "$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
 SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$SIM"' EXIT
 i=0
@@ -225,6 +230,21 @@ if command -v exiftool >/dev/null 2>&1; then
     G=$(exiftool -G1 -s -GPSImgDirection "$WRAPJPG" 2>/dev/null)
     echo "$G" | grep -qE 'GPSImgDirection.*(0|359)' && ok "wrap heading in 0..<360" || bad "wrap heading ($G)"
 fi
+
+# exFAT: the geotagged rewrite must replace the file without relying on rename
+# over an existing path (under out/exfat_rename.so a rename-over-existing is
+# left aside as .dupN, so the old untagged file would still show by name).
+touch "$SIM/SIM_PHOTO_APP0"
+check "capture replace under exfat shim 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+rm -f "$SIM/SIM_PHOTO_APP0"
+REPLJPG="$SIM/sdcard/DCIM/100PHOTO/$(grep -o '"path":"DCIM/100PHOTO/[^"]*"' "$T/body" | cut -d/ -f3 | cut -d'"' -f1)"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$REPLJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "replaced file is the geotagged one" || bad "replaced file is untagged or missing ($G)"
+fi
+check "no duplicate entries after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.dup')"
+check "no temp file left after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360tmp')"
+check "no temp file left in g360r" 0 "$(ls -a "$SIM/g360r" 2>/dev/null | grep -c '\.part$')"
 
 echo "== log"
 check "log 200" 200 "$(req GET '/api/v1/log?lines=5')"

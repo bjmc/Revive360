@@ -65,6 +65,7 @@ void trace_note(const char *what, const char *path);
 /* Write a string to a file (sysfs). Returns 0 on success, -1 on error. */
 int  write_text_file(const char *path, const char *s);
 int  file_exists(const char *path);
+int  replace_file(const char *part, const char *to);
 int  dir_exists(const char *path);
 int  mkdir_p(const char *path, mode_t mode);
 void trim(char *s);

@@ -10,7 +10,7 @@
  *
  * libexif has no whole-JPEG save, so the JPEG marker scan and APP1 splice
  * stay here. The file is rewritten by copying it to a temporary sibling and
- * renaming over the original.
+ * replacing the original with it (unlink first: see replace_file in util.c).
  */
 #include "server.h"
 
@@ -261,6 +261,8 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
     jpeg = malloc((size_t)fsize);
     if (!jpeg || fread(jpeg, 1, (size_t)fsize, f) != (size_t)fsize)
         goto out;
+    fclose(f);          /* the original is unlinked below; release it first */
+    f = NULL;
 
     /* Locate the APP1 Exif segment (between SOI and SOS). */
     {
@@ -410,7 +412,7 @@ int exif_gps_write(const char *path, double lat, double lon, int has_alt, double
         }
         if (fsync(fd) < 0) { close(fd); unlink(tmp); goto out; }
         if (close(fd) < 0) { unlink(tmp); goto out; }
-        if (rename(tmp, path) < 0) { unlink(tmp); goto out; }
+        if (replace_file(tmp, path) < 0) { unlink(tmp); goto out; }
         rc = 0;
     }
 

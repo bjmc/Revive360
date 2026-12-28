@@ -204,6 +204,16 @@ int file_exists(const char *path)
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+/* Puts part in place of to. The camera's exFAT driver does not replace on a
+ * rename over an existing file: it adds a second entry of the same name (the
+ * card ended up with seven bin/g360rd, and geotagged photos with an untagged
+ * original showing under the same name), so the old one goes first. */
+int replace_file(const char *part, const char *to)
+{
+    unlink(to);
+    return rename(part, to);
+}
+
 int dir_exists(const char *path)
 {
     struct stat st;

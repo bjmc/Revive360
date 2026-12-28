@@ -69,8 +69,14 @@ check: $(OUT)/g360rd
 	@$(CROSS)readelf -d $(OUT)/g360rd | grep -E 'NEEDED|RPATH|RUNPATH'
 	@ls -l $(OUT)/g360rd
 
-smoke: $(OUT)/g360rd-host
+smoke: $(OUT)/g360rd-host $(OUT)/exfat_rename.so
 	sh tools/smoke_test.sh $(OUT)/g360rd-host
+
+# Simulates the camera's exFAT rename-over-existing behaviour (adds an entry
+# instead of replacing), so the smoke test catches code that relies on it.
+$(OUT)/exfat_rename.so: tools/exfat_rename_shim.c
+	@mkdir -p $(OUT)
+	$(CC_HOST) -shared -fPIC -Wall -Wextra -o $@ $< -ldl
 
 clean:
 	rm -rf $(OUT)
