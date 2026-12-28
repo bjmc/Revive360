@@ -11,7 +11,10 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 int rename(const char *from, const char *to)
@@ -19,9 +22,16 @@ int rename(const char *from, const char *to)
     static int (*real)(const char *, const char *);
     char dup[4096];
     int i;
+    const char *fail = getenv("EXFAT_SHIM_FAIL_RENAME");
 
     if (!real)
         real = dlsym(RTLD_NEXT, "rename");
+    /* Optional fault injection for the smoke test: while the marker file exists,
+     * the final rename of a rewritten file fails (tests the restore path). */
+    if (fail && *fail && access(fail, F_OK) == 0 && strstr(from, ".g360tmp")) {
+        errno = EIO;
+        return -1;
+    }
     if (access(to, F_OK) == 0) {
         for (i = 0; i < 1000; i++) {
             snprintf(dup, sizeof dup, "%s.dup%d", to, i);

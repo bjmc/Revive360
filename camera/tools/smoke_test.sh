@@ -32,7 +32,7 @@ req() {
 }
 hdr() { grep -i "^$1:" "$T/hdr" | head -n 1 | cut -d' ' -f2- | tr -d '\r'; }
 
-LD_PRELOAD=$SHIM "$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
+LD_PRELOAD=$SHIM EXFAT_SHIM_FAIL_RENAME="$SIM/EXFAT_SHIM_FAIL_RENAME" "$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
 SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$SIM"' EXIT
 i=0
@@ -244,7 +244,21 @@ if command -v exiftool >/dev/null 2>&1; then
 fi
 check "no duplicate entries after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.dup')"
 check "no temp file left after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360tmp')"
+check "no backup file left after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360old')"
 check "no temp file left in g360r" 0 "$(ls -a "$SIM/g360r" 2>/dev/null | grep -c '\.part$')"
+
+# A failed replacement must leave the original (untagged) JPEG in place, not delete it.
+touch "$SIM/EXFAT_SHIM_FAIL_RENAME"
+check "capture failed replace 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+rm -f "$SIM/EXFAT_SHIM_FAIL_RENAME"
+FAILEDJPG="$SIM/sdcard/DCIM/100PHOTO/$(grep -o '"path":"DCIM/100PHOTO/[^"]*"' "$T/body" | cut -d/ -f3 | cut -d'"' -f1)"
+check "failed replace keeps original" 1 "$( [ -s "$FAILEDJPG" ] && echo 1 || echo 0 )"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$FAILEDJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude' && bad "failed replace left a partially tagged file ($G)" || ok "failed replace leaves untagged original"
+fi
+check "no backup file left after failed replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360old')"
+check "no temp file left after failed replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360tmp')"
 
 echo "== log"
 check "log 200" 200 "$(req GET '/api/v1/log?lines=5')"

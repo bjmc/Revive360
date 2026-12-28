@@ -57,6 +57,7 @@ class LocationSource(context: Context) {
             subscribe()                    /* retry providers that were unavailable */
             return
         }
+        rotation = null                    /* a heading from a previous session is stale */
         active = true
         subscribe()
         lastKnown()?.let { onLocation(it) }
@@ -91,9 +92,9 @@ class LocationSource(context: Context) {
         sensors.unregisterListener(sensorListener)
     }
 
+    /** Geotagging needs a fix accurate enough for a photo (≤ 100 m), so approximate-only is not enough. */
     fun hasLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /**
      * The most accurate fresh fix, or null when there is none or even the best is too coarse.

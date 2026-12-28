@@ -267,6 +267,7 @@
     <string name="save_folder_invalid">Un nome di cartella, senza punto iniziale né / \\ : * ? \" &lt; &gt; |</string>
     <string name="save_folder_kept">Ciò che è già salvato resta dov\'è e si vede ancora nell\'app.</string>
     <string name="settings_developer">Sviluppo</string>
+    <string name="settings_geotag_precise_needed">La geolocalizzazione richiede la posizione precisa: quella approssimativa non è abbastanza accurata</string>
     <string name="dev_host_text">Parla con un server fotocamera su questa rete (il simulatore sul PC) invece che con il Wi-Fi della fotocamera.</string>
     <string name="dev_host_use">Usa</string>
     <string name="dev_host_clear">Torna alla fotocamera</string>

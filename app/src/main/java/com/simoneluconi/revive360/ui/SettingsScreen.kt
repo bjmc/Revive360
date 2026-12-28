@@ -73,7 +73,11 @@ fun SettingsScreen() {
     val resources = LocalResources.current
     val context = LocalContext.current
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) app.settings.setGeotag(true)
+        if (granted[android.Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+            app.settings.setGeotag(true)
+        } else {
+            nav.message(resources.getString(R.string.settings_geotag_precise_needed), MessageKind.BAD)
+        }
     }
 
     ScreenScaffold(title = stringResource(R.string.settings_title)) {
@@ -196,12 +200,7 @@ fun SettingsScreen() {
                         } else if (hasLocationPermission(context)) {
                             app.settings.setGeotag(true)
                         } else {
-                            locationPermission.launch(
-                                arrayOf(
-                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
-                                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
-                                )
-                            )
+                            locationPermission.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION))
                         }
                     })
                 },
@@ -379,6 +378,4 @@ private fun LanguageSection() {
 
 private fun hasLocationPermission(context: android.content.Context): Boolean =
     androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
-        android.content.pm.PackageManager.PERMISSION_GRANTED ||
-        androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
         android.content.pm.PackageManager.PERMISSION_GRANTED

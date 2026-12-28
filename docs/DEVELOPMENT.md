@@ -34,7 +34,7 @@ Camera side:
   named after their photo in `DCIM/RAW/` ([firmware/14_raw_capture.md](firmware/14_raw_capture.md)).
 - A firmware overlay that only **adds** files to the stock firmware (nothing stock is changed or
   removed), and an SD-card configuration that switches it on.
-- A simulator adapter and 168 smoke tests, so the controller and the app can be developed without
+- A simulator adapter and 174 smoke tests, so the controller and the app can be developed without
   a camera.
 
 ## Supported cameras, in detail

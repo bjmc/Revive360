@@ -69,7 +69,7 @@ against the camera's own `libc.so.6` and friends from the sysroot (`camera/Makef
 `stat64`/`fcntl64` wrappers in `camera/compat_glibc213.c` map the newer headers' calls to the
 camera libc's `__xstat64`/`__fxstat64`/`__lxstat64`/`__fcntl`). The binary needs only
 `GLIBC_2.4`/`2.7`/`2.10`, so the camera's 2.13 loader satisfies it, and the loaded libexif sees
-the same glibc. The sim smoke test (168 checks) passes with the ARM `g360rd` under qemu, linked
+the same glibc. The sim smoke test (174 checks) passes with the ARM `g360rd` under qemu, linked
 against the camera's glibc 2.13 rootfs and loading its `libexif.so.12.3.3`.
 
 ### Tags written
@@ -95,20 +95,25 @@ segments between SOI and SOS. Files without an EXIF APP1 are left alone (the rew
 new file is built as `<path>.g360tmp`: the original bytes from 0 to the start of the old APP1 (SOI
 and any preceding APP0/JFIF and the like), the new `FFE1` + length + payload, then the original tail
 from the end of the old APP1 (remaining markers such as XMP, the rest of the image). It is fsynced
-and `unlink`ed + `rename`d over the original (`replace_file()` in `util.c`). The prefix copy rather
-than "SOI then new APP1" is what keeps APP0-first JPEGs (stitched files) intact.
+and replaced into place (`replace_file()` in `util.c`). The prefix copy rather than "SOI then new
+APP1" is what keeps APP0-first JPEGs (stitched files) intact.
 
-The unlink first is not optional: the camera's exFAT driver does not replace a file on a rename
-over an existing name. It adds a second directory entry of the same name and the old one stays
-first, so the geotagged copy existed on the card but `exif`/`exiftool`/the app kept reading the
-original untagged file (the first hardware run looked like the tags had never been written). The
-sim smoke test runs `g360rd-host` under `tools/exfat_rename_shim.c` (an `LD_PRELOAD` that moves a
-rename-over-existing target aside as `<name>.dupN` instead) so the same mistake fails the test.
+The old file must leave the name before the rename: the camera's exFAT driver does not replace a
+file on a rename over an existing name. It adds a second directory entry of the same name and the
+old one stays first, so the geotagged copy existed on the card but `exif`/`exiftool`/the app kept
+reading the original untagged file (the first hardware run looked like the tags had never been
+written). `replace_file()` moves the old file aside as `<name>.g360old`, renames the new one into
+place, then removes the backup; if that rename fails the backup is renamed back, so the original
+is never lost. The sim smoke test runs `g360rd-host` under `tools/exfat_rename_shim.c` (an
+`LD_PRELOAD` that moves a rename-over-existing target aside as `<name>.dupN` instead) so the same
+mistake fails the test; with `EXFAT_SHIM_FAIL_RENAME` set in the sim dir, the shim fails the
+geotag rename to cover the restore path.
 
 ## Android app
 
-- The setting (`AppSettings.geotag`) is off by default. Turning it on asks for fine/coarse location
-  if not already granted; the toggle only turns on when granted.
+- The setting (`AppSettings.geotag`) is off by default. Turning it on asks for fine location (not
+  approximate: a coarse fix is rejected by the 100 m accuracy limit) if not already granted; the
+  toggle only turns on when fine permission is granted.
 - `LocationSource` listens to `GPS_PROVIDER`/`NETWORK_PROVIDER` (with `LocationListenerCompat`, for
   API 29) and `TYPE_ROTATION_VECTOR`, plus `GeomagneticField` for the declination at the fix. The
   heading is the phone rear camera axis (device −Z, upright) relative to true north:
@@ -140,7 +145,9 @@ rename-over-existing target aside as `<name>.dupN` instead) so the same mistake 
   `camera/tools/exfat_rename_shim.c` (built as `out/exfat_rename.so` by `make smoke`), which makes
   a rename over an existing path leave the old entry and move the new one aside as `<name>.dupN` —
   the observed card behaviour. With the fix reverted this shim makes 13 checks fail, including the
-  earlier geotag tag checks, so the same mistake cannot pass again. The Docker build
+  earlier geotag tag checks, so the same mistake cannot pass again. A second replace with
+  `EXFAT_SHIM_FAIL_RENAME` present makes the final rename fail and checks the original untagged
+  JPEG is still there and no `.g360old`/`.g360tmp` is left. The Docker build
   image installs `libimage-exiftool-perl` so these tag checks actually run there.
 - `app/src/test/.../CameraClientTest.kt`: the `location` object is serialised with/without optional
   fields and the `geotag` capability is read. `LocationSource` and the controller lifecycle have no
