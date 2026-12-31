@@ -1,13 +1,15 @@
 #!/bin/sh
-# Build g360rd for the camera (ARM EABI5, static) and the host (sim), assemble
-# camera/out/sd/, verify the ARM binary. Runs the toolchain in Docker.
+# Build g360rd for the camera (ARM EABI5, linked against the camera's glibc
+# 2.13 sysroot) and the host (sim), assemble camera/out/sd/, verify the ARM
+# binary. Runs the toolchain in Docker.
 #
 #   camera/build.sh          build
 #   camera/build.sh smoke    build + sim smoke test
 #   camera/build.sh clean
 #
-# G360R_SYSROOT picks the camera libraries the shim, plugin and Bluetooth helper
-# link against (default .toolchain/aqk1/sysroot, relative to camera/).
+# G360R_SYSROOT picks the camera libraries g360rd, the shim, the plugin and the
+# Bluetooth helper link against (default .toolchain/aqk1/sysroot, relative to
+# camera/).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 IMAGE=g360r-build:1
@@ -16,9 +18,7 @@ if ! docker info >/dev/null 2>&1; then
     echo "Docker daemon not reachable: start Docker Desktop and retry." >&2
     exit 1
 fi
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    docker build -t "$IMAGE" "$HERE/docker"
-fi
+docker build -t "$IMAGE" "$HERE/docker"
 
 TARGET=${1:-all}
 case "$TARGET" in

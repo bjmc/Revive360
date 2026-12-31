@@ -7,6 +7,11 @@
 # Exit status 0 = all checks passed. Prints a PASS/FAIL line per check.
 BIN=${1:-out/g360rd-host}
 PORT=${2:-18360}
+# Run the server under the exFAT rename shim (out/exfat_rename.so) when it is
+# built: a rename over an existing file must not be relied on to replace it
+# (the camera's card left two entries per name; see tools/exfat_rename_shim.c).
+SHIM=$(dirname "$BIN")/exfat_rename.so
+[ -f "$SHIM" ] || SHIM=
 SIM=$(mktemp -d /tmp/g360r-sim.XXXXXX)
 B="http://127.0.0.1:$PORT"
 T="$SIM/t"
@@ -27,7 +32,7 @@ req() {
 }
 hdr() { grep -i "^$1:" "$T/hdr" | head -n 1 | cut -d' ' -f2- | tr -d '\r'; }
 
-"$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
+LD_PRELOAD=$SHIM EXFAT_SHIM_FAIL_RENAME="$SIM/EXFAT_SHIM_FAIL_RENAME" "$BIN" serve --sim "$SIM" --port "$PORT" --bind 127.0.0.1 --log "$SIM/g360rd.log" --quiet &
 SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$SIM"' EXIT
 i=0
@@ -157,20 +162,103 @@ contains "capture duration" "$T/cap1" '"duration_ms":'
 n=0; for k in 1 2 3 4; do [ "$(cat "$T/par$k.code")" = 200 ] && cmp -s "$T/par$k" "$SIM/sdcard/DCIM/100PHOTO/360_0001.JPG" && n=$((n + 1)); done
 check "4 parallel downloads during capture" 4 "$n"
 check "thumb of captured photo" 200 "$(req GET /api/v1/thumb/DCIM/100PHOTO/360_0004.JPG)"
+check "capture geotag 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987,"alt":42.5,"heading":127.4,"utc_ms":1798368000000}}' --max-time 45)"
+GEOJPG="$SIM/sdcard/DCIM/100PHOTO/360_0005.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -a -s -GPSLatitude -GPSLongitude -GPSImgDirection -GPSImgDirectionRef -GPSAltitude "$GEOJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "geotag latitude" || bad "geotag latitude ($G)"
+    echo "$G" | grep -q 'GPSLongitude.*3 deg 11' && ok "geotag longitude" || bad "geotag longitude ($G)"
+    echo "$G" | grep -q 'GPSImgDirection.*127.4' && ok "geotag heading" || bad "geotag heading ($G)"
+    echo "$G" | grep -q 'GPSImgDirectionRef.*True North' && ok "geotag heading ref" || bad "geotag heading ref ($G)"
+    echo "$G" | grep -q 'GPSAltitude.*42.5' && ok "geotag altitude" || bad "geotag altitude ($G)"
+    check "geotag preserves jpeg" "ffd8ff" "$(head -c 3 "$GEOJPG" | od -An -tx1 | tr -d ' \n')"
+    check "geotag keeps thumbnail" 200 "$(req GET /api/v1/thumb/DCIM/100PHOTO/360_0005.JPG)"
+else
+    echo "SKIP  geotag tag checks (no exiftool)"
+fi
+check "capture location not object ignored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":7}' --max-time 45)"
+check "capture location partial ignored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":55}}' --max-time 45)"
+check "capture nonsense location stored" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","location":{"lat":91,"lon":999,"heading":-30}}' --max-time 45)"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -a -s -GPSLatitude -GPSLongitude -GPSImgDirection "$SIM/sdcard/DCIM/100PHOTO/360_0008.JPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*91 deg' && ok "nonsense latitude stored verbatim" || bad "nonsense latitude ($G)"
+    echo "$G" | grep -q 'GPSLongitude.*999 deg' && ok "nonsense longitude stored verbatim" || bad "nonsense longitude ($G)"
+    echo "$G" | grep -q 'GPSImgDirection.*330' && ok "negative heading normalised to 0..<360" || bad "negative heading ($G)"
+fi
 check "capture raw+photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw+photo","quality":"fine"}' --max-time 45)"
-contains "raw+photo SRW" "$T/body" '360_0005.SRW'
-contains "raw+photo JPG" "$T/body" '360_0005.JPG'
+contains "raw+photo SRW" "$T/body" '360_0009.SRW'
+contains "raw+photo JPG" "$T/body" '360_0009.JPG'
 cp "$T/body" "$SIM/capture.json"
 check "capture raw 200" 200 "$(req POST /api/v1/capture -d '{"mode":"raw"}' --max-time 45)"
 contains "raw SRW" "$T/body" '"kind":"raw"'
 req GET /api/v1/files >/dev/null
-check "files newest first" '"path":"DCIM/100PHOTO/360_0006.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
+check "files newest first" '"path":"DCIM/100PHOTO/360_0010.SRW"' "$(grep -o '"path":"[^"]*"' "$T/body" | head -n 1)"
 
 echo "== delete"
 check "delete 200" 200 "$(req DELETE /files/DCIM/100PHOTO/360_0004.JPG)"
 contains "delete body" "$T/body" '{"deleted":"DCIM/100PHOTO/360_0004.JPG"}'
 check "delete again 404" 404 "$(req DELETE /files/DCIM/100PHOTO/360_0004.JPG)"
 check "delete dir 404" 404 "$(req DELETE /files/DCIM/100PHOTO)"
+
+echo "== geotag regressions"
+# #5: whitespace between key and value of the location object must still parse.
+check "capture spaced location 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location": {"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+SPACEDJPG="$SIM/sdcard/DCIM/100PHOTO/360_0011.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$SPACEDJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "spaced location tagged" || bad "spaced location tagged ($G)"
+fi
+# #9: the capture response's size/mtime must match the geotagged file on disk.
+check "capture size/mtime 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+MTIMEJPG="$SIM/sdcard/DCIM/100PHOTO/360_0012.JPG"
+contains "capture response size matches disk" "$T/body" "\"size\":$(stat -c %s "$MTIMEJPG")"
+contains "capture response mtime matches disk" "$T/body" "\"mtime\":$(stat -c %Y "$MTIMEJPG")"
+# #4: a JPEG with APP0 before the EXIF APP1 keeps the APP0 segment after the rewrite.
+touch "$SIM/SIM_PHOTO_APP0"
+check "capture app0 photo 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+APP0JPG="$SIM/sdcard/DCIM/100PHOTO/360_0013.JPG"
+rm -f "$SIM/SIM_PHOTO_APP0"
+check "app0 photo still starts SOI" "ffd8ffe0" "$(head -c 4 "$APP0JPG" | od -An -tx1 | tr -d ' \n')"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$APP0JPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "app0 photo tagged" || bad "app0 photo tagged ($G)"
+fi
+# #7: heading is normalised into 0..<360 before the integer cast (no negative/overflow cast).
+check "capture wrap heading 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987,"heading":359.999}}' --max-time 45)"
+WRAPJPG="$SIM/sdcard/DCIM/100PHOTO/360_0014.JPG"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSImgDirection "$WRAPJPG" 2>/dev/null)
+    echo "$G" | grep -qE 'GPSImgDirection.*(0|359)' && ok "wrap heading in 0..<360" || bad "wrap heading ($G)"
+fi
+
+# exFAT: the geotagged rewrite must replace the file without relying on rename
+# over an existing path (under out/exfat_rename.so a rename-over-existing is
+# left aside as .dupN, so the old untagged file would still show by name).
+touch "$SIM/SIM_PHOTO_APP0"
+check "capture replace under exfat shim 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+rm -f "$SIM/SIM_PHOTO_APP0"
+REPLJPG="$SIM/sdcard/DCIM/100PHOTO/$(grep -o '"path":"DCIM/100PHOTO/[^"]*"' "$T/body" | cut -d/ -f3 | cut -d'"' -f1)"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$REPLJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude.*55 deg 58' && ok "replaced file is the geotagged one" || bad "replaced file is untagged or missing ($G)"
+fi
+check "no duplicate entries after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.dup')"
+check "no temp file left after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360tmp')"
+check "no backup file left after replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360old')"
+check "no temp file left in g360r" 0 "$(ls -a "$SIM/g360r" 2>/dev/null | grep -c '\.part$')"
+
+# A failed replacement must leave the original (untagged) JPEG in place, not delete it.
+touch "$SIM/EXFAT_SHIM_FAIL_RENAME"
+check "capture failed replace 200" 200 "$(req POST /api/v1/capture -d '{"mode":"photo","quality":"sfine","location":{"lat":55.9765,"lon":-3.1987}}' --max-time 45)"
+rm -f "$SIM/EXFAT_SHIM_FAIL_RENAME"
+FAILEDJPG="$SIM/sdcard/DCIM/100PHOTO/$(grep -o '"path":"DCIM/100PHOTO/[^"]*"' "$T/body" | cut -d/ -f3 | cut -d'"' -f1)"
+check "failed replace keeps original" 1 "$( [ -s "$FAILEDJPG" ] && echo 1 || echo 0 )"
+if command -v exiftool >/dev/null 2>&1; then
+    G=$(exiftool -G1 -s -GPSLatitude "$FAILEDJPG" 2>/dev/null)
+    echo "$G" | grep -q 'GPSLatitude' && bad "failed replace left a partially tagged file ($G)" || ok "failed replace leaves untagged original"
+fi
+check "no backup file left after failed replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360old')"
+check "no temp file left after failed replace" 0 "$(ls -a "$SIM/sdcard/DCIM/100PHOTO" | grep -c '\.g360tmp')"
 
 echo "== log"
 check "log 200" 200 "$(req GET '/api/v1/log?lines=5')"

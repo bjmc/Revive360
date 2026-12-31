@@ -262,15 +262,21 @@ int jobj_parse(const char *text, size_t len, jobj_t *out)
             return -1;
         j.p++;
         sval[0] = 0;
-        t = parse_value(&j, sval, sizeof sval, &num);
-        if (t < 0)
-            return -1;
-        if (out->n < JOBJ_MAX) {
-            snprintf(out->m[out->n].key, sizeof out->m[0].key, "%s", key);
-            out->m[out->n].type = t;
-            snprintf(out->m[out->n].str, sizeof out->m[0].str, "%s", sval);
-            out->m[out->n].num = num;
-            out->n++;
+        {
+            ws(&j);
+            const char *vstart = j.p;
+            t = parse_value(&j, sval, sizeof sval, &num);
+            if (t < 0)
+                return -1;
+            if (out->n < JOBJ_MAX) {
+                snprintf(out->m[out->n].key, sizeof out->m[0].key, "%s", key);
+                out->m[out->n].type = t;
+                snprintf(out->m[out->n].str, sizeof out->m[0].str, "%s", sval);
+                out->m[out->n].num = num;
+                out->m[out->n].raw = vstart;
+                out->m[out->n].rawlen = (size_t)(j.p - vstart);
+                out->n++;
+            }
         }
         ws(&j);
         if (j.p >= j.end)
@@ -312,6 +318,21 @@ int jobj_get_num(const jobj_t *o, const char *key, double *out)
                 return 1;
             }
             return o->m[i].type == JV_NULL ? 0 : -1;
+        }
+    }
+    return 0;
+}
+
+int jobj_get_obj(const jobj_t *o, const char *key, jobj_t *out)
+{
+    int i;
+    for (i = 0; i < o->n; i++) {
+        if (strcmp(o->m[i].key, key) == 0) {
+            if (o->m[i].type == JV_NULL)
+                return 0;
+            if (o->m[i].type != JV_OTHER || !o->m[i].rawlen || o->m[i].raw[0] != '{')
+                return -1;
+            return jobj_parse(o->m[i].raw, o->m[i].rawlen, out) == 0 ? 1 : -1;
         }
     }
     return 0;

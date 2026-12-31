@@ -269,6 +269,33 @@ static int in_list(const char *v, const char *const *list, int n)
     return 0;
 }
 
+typedef struct {
+    int has_lat, has_lon, has_alt, has_heading;
+    double lat, lon, alt, heading;
+    int64_t utc_ms;
+} geotag_t;
+
+/* `location` object of a capture request (protocol §5.3). Values are stored
+ * verbatim: no range checking here. lat and lon both being numbers is what
+ * makes the capture geotagged; malformed types are treated as absent. */
+static void parse_location(const jobj_t *o, geotag_t *g)
+{
+    jobj_t loc;
+    double v;
+
+    memset(g, 0, sizeof *g);
+    if (jobj_get_obj(o, "location", &loc) != 1)
+        return;
+    if (jobj_get_num(&loc, "lat", &v) == 1 && jobj_get_num(&loc, "lon", &v) == 1) {
+        jobj_get_num(&loc, "lat", &g->lat);
+        jobj_get_num(&loc, "lon", &g->lon);
+        g->has_lat = g->has_lon = 1;
+    }
+    if (jobj_get_num(&loc, "alt", &v) == 1) { g->has_alt = 1; g->alt = v; }
+    if (jobj_get_num(&loc, "heading", &v) == 1) { g->has_heading = 1; g->heading = v; }
+    if (jobj_get_num(&loc, "utc_ms", &v) == 1) { g->utc_ms = (int64_t)v; }
+}
+
 void api_capture(req_t *r)
 {
     adapter_t *a = &g_srv.ad;
@@ -281,11 +308,13 @@ void api_capture(req_t *r)
     int64_t t0;
     sbuf_t b;
     int ok = 0;
+    geotag_t geo;
 
     if (jobj_parse(r->body, r->body_len, &o) < 0) {
         http_send_error(r, 400, "bad_request", "body is not a JSON object");
         return;
     }
+    parse_location(&o, &geo);
     mode_s = jobj_get_str(&o, "mode", &wrong);
     if (!mode_s || wrong) {
         http_send_error(r, 400, "bad_request", "missing or invalid field: mode");
@@ -383,18 +412,45 @@ void api_capture(req_t *r)
 
     ok = wait_new_files(&before, &t, mode, CAPTURE_TIMEOUT_MS);
     ns_free(&before);
-    g_srv.busy = 0;
-    if (g_lock_fd >= 0)
-        flock(g_lock_fd, LOCK_UN);
-    pthread_mutex_unlock(&g_cap_mu);
 
     if (!ok) {
+        g_srv.busy = 0;
+        if (g_lock_fd >= 0)
+            flock(g_lock_fd, LOCK_UN);
+        pthread_mutex_unlock(&g_cap_mu);
         LOGW("capture: timeout after %d ms (%d new file(s) seen)", CAPTURE_TIMEOUT_MS, t.n);
         http_send_error(r, 504, "capture_timeout",
                         "no complete file after %d s (%d new file(s) seen)", CAPTURE_TIMEOUT_MS / 1000, t.n);
         return;
     }
     LOGI("capture: done in %lld ms, %d file(s)", (long long)(now_ms_mono() - t0), t.n);
+
+    /* The rewrite is part of the capture: stays under the lock, so a delete can't race it. */
+    if (geo.has_lat && geo.has_lon) {
+        for (int i = 0; i < t.n; i++) {
+            char abs[1200];
+            struct stat st;
+            if (strcmp(file_kind(t.f[i].rel), "photo") != 0)
+                continue;
+            if (path_resolve(t.f[i].rel, abs, sizeof abs) < 0)
+                continue;
+            if (exif_gps_write(abs, geo.lat, geo.lon, geo.has_alt, geo.alt,
+                               geo.has_heading, geo.heading, geo.utc_ms) == 0) {
+                LOGI("capture: geotagged %s", t.f[i].rel);
+                if (stat(abs, &st) == 0) {
+                    t.f[i].size = (int64_t)st.st_size;
+                    t.f[i].mtime = (int64_t)st.st_mtime;
+                }
+            } else {
+                LOGW("capture: cannot geotag %s", t.f[i].rel);
+            }
+        }
+    }
+
+    g_srv.busy = 0;
+    if (g_lock_fd >= 0)
+        flock(g_lock_fd, LOCK_UN);
+    pthread_mutex_unlock(&g_cap_mu);
 
     sbuf_init(&b);
     sbuf_puts(&b, "{\"files\":");

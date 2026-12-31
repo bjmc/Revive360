@@ -109,6 +109,13 @@ void api_thumb(req_t *r, const char *rel);
 void status_init(void);
 void api_status(req_t *r);
 
+/* ------------------------------------------------------------ exif_gps.c */
+
+/* Writes GPS EXIF tags (lat/lon, optional altitude and heading, UTC time) into
+ * a JPEG on the card. Returns 0 on success. */
+int exif_gps_write(const char *path, double lat, double lon, int has_alt, double alt,
+                   int has_heading, double heading, int64_t utc_ms);
+
 /* ------------------------------------------------------------ capture.c */
 
 void api_capture(req_t *r);

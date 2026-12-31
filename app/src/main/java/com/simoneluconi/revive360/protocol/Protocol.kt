@@ -82,6 +82,8 @@ data class Capabilities(
     val time: Boolean = false,
     /** §5.15: the camera can be rebooted or switched off from the app */
     val power: Boolean = false,
+    /** §5.3: a capture may carry a `location` object the camera writes into the JPEG */
+    val geotag: Boolean = false,
     /** Camera settings of protocol §5.12, in display order. */
     val settings: List<SettingDef> = emptyList(),
 ) {
@@ -89,6 +91,19 @@ data class Capabilities(
 
     fun setting(id: String): SettingDef? = settings.firstOrNull { it.id == id }
 }
+
+/** A shot's position, and optionally altitude and true-north heading, for the camera's EXIF (protocol §5.3). */
+data class GeoLocation(
+    val lat: Double,
+    val lon: Double,
+    val alt: Double? = null,
+    /** Degrees clockwise from true north; null when the compass has no reliable fix. */
+    val heading: Double? = null,
+    /** UTC epoch milliseconds of the fix. */
+    val utcMs: Long,
+    /** Reported accuracy in metres (not sent to the camera; for the app log only). */
+    val accuracyM: Float? = null,
+)
 
 /** One camera setting: protocol id (`mode`, `lens`, `video_size`, ...) and its accepted tokens. */
 data class SettingDef(val id: String, val values: List<String>)

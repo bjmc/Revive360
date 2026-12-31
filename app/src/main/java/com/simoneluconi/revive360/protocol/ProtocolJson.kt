@@ -53,6 +53,7 @@ object ProtocolJson {
             debugLog = json.optBoolean("debug_log"),
             time = json.optBoolean("time"),
             power = json.optBoolean("power"),
+            geotag = json.optBoolean("geotag"),
             settings = objects(json.optJSONArray("settings")).mapNotNull(::settingDef),
         )
     }
@@ -143,11 +144,18 @@ object ProtocolJson {
         return CameraException(httpStatus, error.optString("code", CameraException.INTERNAL), error.optString("message"))
     }
 
-    fun captureRequest(mode: CaptureMode, quality: String?, resolution: String?): String =
+    fun captureRequest(mode: CaptureMode, quality: String?, resolution: String?, location: GeoLocation? = null): String =
         JSONObject().apply {
             put("mode", mode.wire)
             if (quality != null) put("quality", quality)
             if (resolution != null) put("resolution", resolution)
+            if (location != null) put("location", JSONObject().apply {
+                put("lat", location.lat)
+                put("lon", location.lon)
+                location.alt?.let { put("alt", it) }
+                location.heading?.let { put("heading", it) }
+                put("utc_ms", location.utcMs)
+            })
         }.toString()
 
     fun ledRequest(id: String, state: LedState, onMs: Int?, offMs: Int?): String =

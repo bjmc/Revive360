@@ -65,6 +65,7 @@ void trace_note(const char *what, const char *path);
 /* Write a string to a file (sysfs). Returns 0 on success, -1 on error. */
 int  write_text_file(const char *path, const char *s);
 int  file_exists(const char *path);
+int  replace_file(const char *part, const char *to);
 int  dir_exists(const char *path);
 int  mkdir_p(const char *path, mode_t mode);
 void trim(char *s);
@@ -107,12 +108,17 @@ typedef struct {
         int    type;
         char   str[128];   /* JV_STRING (unescaped, truncated) */
         double num;        /* JV_NUMBER, JV_BOOL (0/1) */
+        const char *raw;   /* JV_OTHER: the value's source text (arrays/objects) */
+        size_t rawlen;
     } m[JOBJ_MAX];
 } jobj_t;
 
 int jobj_parse(const char *text, size_t len, jobj_t *out);   /* 0 ok, -1 invalid */
 const char *jobj_get_str(const jobj_t *o, const char *key, int *present_wrong_type);
 int jobj_get_num(const jobj_t *o, const char *key, double *out); /* 1 found, 0 absent, -1 wrong type */
+/* Parse the object value of `key` (nested objects are kept as JV_OTHER by
+ * jobj_parse). Returns 1 and fills out, 0 if absent or null, -1 if not an object. */
+int jobj_get_obj(const jobj_t *o, const char *key, jobj_t *out);
 
 /* ------------------------------------------------------------- netif.c */
 

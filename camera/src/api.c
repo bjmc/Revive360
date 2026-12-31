@@ -58,7 +58,7 @@ void api_capabilities_json(sbuf_t *b)
         json_str(b, a->leds[i].role);
         sbuf_puts(b, ",\"states\":[\"off\",\"on\",\"blink\",\"auto\"]}");
     }
-    sbuf_printf(b, "],\"debug_log\":%s,\"time\":true,\"power\":%s,\"settings\":", log_path() ? "true" : "false",
+    sbuf_printf(b, "],\"debug_log\":%s,\"time\":true,\"power\":%s,\"geotag\":true,\"settings\":", log_path() ? "true" : "false",
                 a->power ? "true" : "false");
     settings_capabilities_json(b);
     sbuf_puts(b, "}");
